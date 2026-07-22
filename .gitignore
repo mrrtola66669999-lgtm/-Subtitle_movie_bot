@@ -1,0 +1,10 @@
+.env
+__pycache__/
+temp_files/
+bgm/
+temp/
+*.log
+*.wav
+*.mp3
+*.mp4
+*.srt

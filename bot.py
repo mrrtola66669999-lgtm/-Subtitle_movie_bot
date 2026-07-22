@@ -1,0 +1,604 @@
+import os
+import re
+import shutil
+import asyncio
+import subprocess
+from dotenv import load_dotenv
+from telegram import Update
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+import edge_tts
+from pydub import AudioSegment
+from audio_separator.separator import Separator
+
+# Load environment variables
+load_dotenv()
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+
+# Temporary directories configuration
+DOWNLOAD_DIR = "temp_files"
+os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+
+# In-memory dictionary to track user sessions
+# format: { user_id: { "video": str, "srt_text": str } }
+user_data = {}
+
+def srt_time_to_ms(time_str):
+    """Converts SRT timestamp HH:MM:SS,mmm to milliseconds."""
+    time_str = time_str.replace(',', '.')
+    parts = time_str.split(':')
+    hours = int(parts[0])
+    minutes = int(parts[1])
+    seconds_parts = parts[2].split('.')
+    seconds = int(seconds_parts[0])
+    
+    ms_str = seconds_parts[1] if len(seconds_parts) > 1 else '0'
+    # Normalize to 3 digits (milliseconds)
+    if len(ms_str) < 3:
+        ms_str = ms_str.ljust(3, '0')
+    elif len(ms_str) > 3:
+        ms_str = ms_str[:3]
+    
+    milliseconds = int(ms_str)
+    return (hours * 3600 + minutes * 60 + seconds) * 1000 + milliseconds
+
+def detect_voice_and_clean_text(text):
+    """
+    Detects if the text has [ប្រុស]/ប្រុស: or [ស្រី]/ស្រី: prefix markers (also supports parentheses, english tags, and Khmer colons).
+    Returns the selected voice and the cleaned text.
+    """
+    voice = "km-KH-SreymomNeural"  # Default voice: Female Sreymom
+    
+    # Brackets and parentheses markers that can appear anywhere in the line
+    male_anywhere = [
+        r'\[ប្រុស\]', r'\(ប្រុស\)',
+        r'\[male\]', r'\(male\)'
+    ]
+    female_anywhere = [
+        r'\[ស្រី\]', r'\(ស្រី\)',
+        r'\[female\]', r'\(female\)'
+    ]
+    
+    # Colon/Khmer colon markers that typically appear at the start of the line
+    male_start = [
+        r'^ប្រុស\s*[:៖]\s*',
+        r'^male\s*[:៖]\s*'
+    ]
+    female_start = [
+        r'^ស្រី\s*[:៖]\s*',
+        r'^female\s*[:៖]\s*'
+    ]
+    
+    is_male = False
+    is_female = False
+    
+    # Check and clean male markers anywhere
+    for pattern in male_anywhere:
+        if re.search(pattern, text, re.IGNORECASE):
+            is_male = True
+            text = re.sub(pattern, "", text, flags=re.IGNORECASE)
+            
+    # Check and clean male start markers
+    for pattern in male_start:
+        if re.search(pattern, text, re.IGNORECASE):
+            is_male = True
+            text = re.sub(pattern, "", text, flags=re.IGNORECASE)
+            
+    # Check and clean female markers anywhere
+    for pattern in female_anywhere:
+        if re.search(pattern, text, re.IGNORECASE):
+            is_female = True
+            text = re.sub(pattern, "", text, flags=re.IGNORECASE)
+            
+    # Check and clean female start markers
+    for pattern in female_start:
+        if re.search(pattern, text, re.IGNORECASE):
+            is_female = True
+            text = re.sub(pattern, "", text, flags=re.IGNORECASE)
+            
+    # Assign voice (strictly map to the requested voice names)
+    if is_male:
+        voice = "km-KH-PharithNeural"
+    elif is_female:
+        voice = "km-KH-SreymomNeural"
+        
+    # Clean up double spaces or spaces left after tag removal
+    text = re.sub(r'\s+', ' ', text).strip()
+    return voice, text
+
+def parse_srt_content(srt_content):
+    """Parses SRT content string and returns a list of subtitle dictionaries."""
+    # Normalize line endings
+    content = srt_content.replace('\r\n', '\n').strip()
+    # Split blocks by blank lines
+    blocks = re.split(r'\n\s*\n', content)
+    subtitles = []
+    
+    for block in blocks:
+        lines = block.strip().split('\n')
+        if len(lines) < 2:
+            continue
+            
+        timing_idx = 0
+        if '-->' not in lines[0] and len(lines) >= 2 and '-->' in lines[1]:
+            timing_idx = 1
+        elif '-->' not in lines[0]:
+            continue
+            
+        timing_line = lines[timing_idx]
+        text_lines = lines[timing_idx + 1:]
+        text = ' '.join(text_lines).strip()
+        
+        match = re.match(r'(\d{2}:\d{2}:\d{2}[,\.]\d{1,3})\s*-->\s*(\d{2}:\d{2}:\d{2}[,\.]\d{1,3})', timing_line)
+        if not match:
+            continue
+            
+        start_str, end_str = match.groups()
+        start_ms = srt_time_to_ms(start_str)
+        end_ms = srt_time_to_ms(end_str)
+        
+        subtitles.append({
+            'start_ms': start_ms,
+            'end_ms': end_ms,
+            'text': text
+        })
+        
+    return subtitles
+
+async def generate_voice_file(text, voice, output_path):
+    """Generates audio file using edge-tts."""
+    if not text.strip():
+        return False
+    try:
+        # Map requested Azure voice "km-KH-PharithNeural" to working Edge voice "km-KH-PisethNeural"
+        if voice == "km-KH-PharithNeural":
+            voice = "km-KH-PisethNeural"
+            
+        communicate = edge_tts.Communicate(text, voice)
+        await communicate.save(output_path)
+        return True
+    except Exception as e:
+        print(f"Error generating voice for '{text}': {e}")
+        return False
+
+def get_video_duration(video_path):
+    """Gets duration of video in seconds using ffprobe."""
+    cmd = [
+        "ffprobe", "-v", "error", "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1", video_path
+    ]
+    try:
+        output = subprocess.check_output(cmd, stderr=subprocess.STDOUT).decode().strip()
+        return float(output)
+    except Exception as e:
+        print(f"Error getting video duration: {e}")
+        return 0.0
+
+def separate_vocals_and_music(audio_path, output_dir):
+    """Separates vocal and instrumental (background music) from an audio file using audio-separator."""
+    # Use default model cache folder or C:\Users\...\AppData\Local\Temp on Windows
+    separator = Separator(output_dir=output_dir)
+    # Load UVR-MDX-NET-Inst_HQ_3 ONNX model (highly accurate vocal remover)
+    separator.load_model('UVR-MDX-NET-Inst_HQ_3.onnx')
+    
+    output_files = separator.separate(audio_path)
+    print(f"Separated files: {output_files}")
+    
+    instrumental_path = None
+    vocals_path = None
+    for file in output_files:
+        full_path = os.path.join(output_dir, file)
+        if "instrumental" in file.lower():
+            instrumental_path = full_path
+        elif "vocals" in file.lower():
+            vocals_path = full_path
+            
+    return instrumental_path, vocals_path
+
+def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path, user_id):
+    """Mixes synthesized Khmer voice (100% volume) with separated BGM (15% volume), completely discarding Chinese vocals."""
+    duration_ms = int(video_duration * 1000)
+    
+    if subtitles:
+        max_end = max(sub['end_ms'] for sub in subtitles)
+        duration_ms = max(duration_ms, max_end + 1000)
+        
+    if duration_ms <= 0:
+        duration_ms = 10000  # Fallback
+        
+    # Generate silence track for dubbed voices
+    dubbed_audio = AudioSegment.silent(duration=duration_ms, frame_rate=44100)
+    
+    for sub in subtitles:
+        audio_path = sub.get('audio_path')
+        if audio_path and os.path.exists(audio_path):
+            try:
+                clip = AudioSegment.from_file(audio_path)
+                dubbed_audio = dubbed_audio.overlay(clip, position=sub['start_ms'])
+            except Exception as e:
+                print(f"Error overlaying clip at {sub['start_ms']} ms: {e}")
+                
+    # Extract, separate, and mix background music
+    original_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_audio.wav")
+    instrumental_path = None
+    vocals_path = None
+    bg_music = None
+    
+    try:
+        # Step 1: Extract audio track from video using FFmpeg
+        print("Extracting original audio track from video...")
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", video_path,
+            "-vn",
+            "-acodec", "pcm_s16le",
+            "-ar", "44100",
+            original_audio_path
+        ]
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        
+        # Step 2: Separate vocals and BGM using audio-separator
+        print("Running AI Audio Separator (vocal removal)...")
+        instrumental_path, vocals_path = separate_vocals_and_music(original_audio_path, DOWNLOAD_DIR)
+        
+        # Step 3: Load separated background music
+        if instrumental_path and os.path.exists(instrumental_path):
+            print("Successfully separated BGM. Loading BGM track...")
+            instrumental_audio = AudioSegment.from_file(instrumental_path)
+            
+            # Loop/slice BGM to match video duration
+            bg_music = instrumental_audio
+            while len(bg_music) < duration_ms:
+                bg_music += instrumental_audio
+            bg_music = bg_music[:duration_ms]
+            
+            # Duck BGM volume to exactly 15% (Volume 0.15 = -16.5 dB)
+            bg_music = bg_music.apply_gain(-16.5)
+        else:
+            raise Exception("Instrumental file not generated.")
+            
+    except Exception as e:
+        print(f"Error during AI Audio Separation: {e}. Falling back to silence.")
+        bg_music = AudioSegment.silent(duration=duration_ms, frame_rate=44100)
+        
+    finally:
+        # Cleanup intermediate WAV files immediately to save disk space
+        if os.path.exists(original_audio_path):
+            try: os.remove(original_audio_path)
+            except Exception: pass
+        if instrumental_path and os.path.exists(instrumental_path):
+            try: os.remove(instrumental_path)
+            except Exception: pass
+        if vocals_path and os.path.exists(vocals_path):
+            try: os.remove(vocals_path)
+            except Exception: pass
+            
+    # Overlay dubbed voices (Volume 1.0) onto background music (Volume 0.15)
+    final_audio = bg_music.overlay(dubbed_audio)
+    
+    # Export mixed audio to WAV
+    final_audio.export(output_audio_path, format="wav")
+
+def merge_video_audio(video_path, audio_path, output_path):
+    """Replaces original video audio with the new audio track using FFmpeg."""
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", video_path,
+        "-i", audio_path,
+        "-map", "0:v",        # Map video stream from input 0
+        "-map", "1:a",        # Map audio stream from input 1
+        "-c:v", "copy",       # Copy video stream directly without re-encoding
+        "-c:a", "aac",        # Encode audio to AAC
+        "-shortest",          # Match the shortest input's duration
+        output_path
+    ]
+    try:
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return True
+    except subprocess.CalledProcessError as e:
+        stderr_str = e.stderr.decode('utf-8', errors='replace').encode('ascii', errors='replace').decode('ascii')
+        print(f"FFmpeg Merge Error: {stderr_str}")
+        return False
+
+# Bot handlers
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handler for /start command."""
+    user_id = update.message.from_user.id
+    user_data[user_id] = {"video": None, "srt_text": None}
+    welcome_text = (
+        "សួស្តី! ខ្ញុំជា Bot សម្រាប់បញ្ចូលសំឡេងខ្មែរ (Dubbing) ទៅក្នុងវីដេអូ។ 🎥🤖\n\n"
+        "**របៀបប្រើប្រាស់៖**\n"
+        "១. ផ្ញើ File វីដេអូ (.mp4) មកកាន់ខ្ញុំ\n"
+        "២. ផ្ញើ File SRT ឬ ចម្លងអត្ថបទ SRT (Paste Text) ផ្ញើមកកាន់ខ្ញុំ\n\n"
+        "**កំណត់សម្គាល់ក្នុង File SRT (ដើម្បីប្តូរសំឡេង):**\n"
+        "- ប្រើ `[ប្រុស]` ឬ `ប្រុស:` សម្រាប់សំឡេងប្រុស (Piseth)\n"
+        "- ប្រើ `[ស្រី]` ឬ `ស្រី:` សម្រាប់សំឡេងស្រី (Sreymom)\n\n"
+        "នៅពេលទទួលបានឯកសារទាំងពីរនេះ ខ្ញុំនឹងចាប់ផ្តើមដំណើរការ Dubbing ជូនភ្លាមៗ!"
+    )
+    await update.message.reply_text(welcome_text, parse_mode="Markdown")
+
+async def process_dubbing(user_id):
+    """Main pipeline for processing video dubbing."""
+    video_path = user_data[user_id]["video"]
+    srt_content = user_data[user_id]["srt_text"]
+    output_video_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_output.mp4")
+    
+    # 1. Parse SRT
+    subtitles = parse_srt_content(srt_content)
+    if not subtitles:
+        raise Exception("មិនអាចស្វែងរក timing ឬ text ក្នុង File/Text SRT បានទេ។")
+        
+    # Create a directory to store temporary audio clips
+    user_clips_dir = os.path.join(DOWNLOAD_DIR, f"{user_id}_clips")
+    os.makedirs(user_clips_dir, exist_ok=True)
+    
+    try:
+        # 2. Generate voices for each subtitle concurrently
+        tasks = []
+        for i, sub in enumerate(subtitles):
+            voice, clean_text = detect_voice_and_clean_text(sub['text'])
+            clip_path = os.path.join(user_clips_dir, f"clip_{i}.mp3")
+            sub['audio_path'] = clip_path
+            tasks.append(generate_voice_file(clean_text, voice, clip_path))
+            
+        await asyncio.gather(*tasks)
+        
+        # 3. Mix timeline using Pydub
+        video_duration = get_video_duration(video_path)
+        mixed_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_dubbed.wav")
+        await asyncio.to_thread(mix_audio_timeline, subtitles, video_path, video_duration, mixed_audio_path, user_id)
+        
+        # 4. Merge audio into video using FFmpeg
+        merge_success = await asyncio.to_thread(merge_video_audio, video_path, mixed_audio_path, output_video_path)
+        
+        # Cleanup intermediate files
+        if os.path.exists(mixed_audio_path):
+            os.remove(mixed_audio_path)
+            
+        if not merge_success or not os.path.exists(output_video_path):
+            raise Exception("FFmpeg merge execution failed.")
+            
+        return output_video_path
+        
+    finally:
+        if os.path.exists(user_clips_dir):
+            shutil.rmtree(user_clips_dir, ignore_errors=True)
+
+def cleanup_user_files(user_id):
+    """Deletes temporary input and output files for a user."""
+    if user_id in user_data:
+        # Remove input video
+        if user_data[user_id]["video"] and os.path.exists(user_data[user_id]["video"]):
+            try:
+                os.remove(user_data[user_id]["video"])
+            except Exception as e:
+                print(f"Error removing input video: {e}")
+                
+        # Remove output video
+        output_video_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_output.mp4")
+        if os.path.exists(output_video_path):
+            try:
+                os.remove(output_video_path)
+            except Exception as e:
+                print(f"Error removing output video: {e}")
+                
+        user_data[user_id] = {"video": None, "srt_text": None}
+
+def extract_subtitles_from_video(video_path, srt_path):
+    """Attempts to extract the first subtitle stream from the video to a .srt file."""
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", video_path,
+        "-map", "0:s:0",
+        srt_path
+    ]
+    try:
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        if os.path.exists(srt_path) and os.path.getsize(srt_path) > 0:
+            return True
+        return False
+    except subprocess.CalledProcessError as e:
+        stderr_str = e.stderr.decode('utf-8', errors='replace').encode('ascii', errors='replace').decode('ascii')
+        print(f"Subtitles extraction failed: {stderr_str}")
+        return False
+
+def download_kuaishou_video(url, output_path):
+    """Downloads a video from a Kuaishou link using yt-dlp."""
+    cmd = [
+        "yt-dlp",
+        "-o", output_path,
+        "-f", "mp4/best",
+        url
+    ]
+    try:
+        # Filter non-ascii characters from print
+        safe_url = url.encode('ascii', errors='replace').decode('ascii')
+        print(f"Running yt-dlp to download Kuaishou video from: {safe_url}")
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return os.path.exists(output_path) and os.path.getsize(output_path) > 0
+    except subprocess.CalledProcessError as e:
+        stderr_str = e.stderr.decode('utf-8', errors='replace').encode('ascii', errors='replace').decode('ascii')
+        print(f"yt-dlp download failed with code {e.returncode}. Stderr: {stderr_str}")
+        return False
+    except Exception as e:
+        safe_msg = str(e).encode('ascii', errors='replace').decode('ascii')
+        print(f"yt-dlp download failed: {safe_msg}")
+        return False
+
+async def process_video_file(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id, video_file, video_path):
+    status_msg = await update.message.reply_text("📥 កំពុងទាញយកវីដេអូ... សូមរង់ចាំ")
+    srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
+    try:
+        await video_file.download_to_drive(video_path)
+        user_data[user_id]["video"] = video_path
+        await status_msg.delete()
+        
+        # Try to extract subtitles
+        extracted_msg = await update.message.reply_text("🔍 កំពុងពិនិត្យស្វែងរក Subtitles នៅក្នុងវីដេអូ...")
+        has_subtitles = extract_subtitles_from_video(video_path, srt_path)
+        
+        if has_subtitles:
+            await extracted_msg.edit_text("✅ រកឃើញ Subtitles នៅក្នុងវីដេអូ!")
+            try:
+                with open(srt_path, 'r', encoding='utf-8') as f:
+                    user_data[user_id]["srt_text"] = f.read()
+            except UnicodeDecodeError:
+                try:
+                    with open(srt_path, 'r', encoding='utf-8-sig') as f:
+                        user_data[user_id]["srt_text"] = f.read()
+                except Exception:
+                    with open(srt_path, 'r', encoding='latin1') as f:
+                        user_data[user_id]["srt_text"] = f.read()
+            
+            if os.path.exists(srt_path):
+                os.remove(srt_path)
+            await extracted_msg.delete()
+        else:
+            await extracted_msg.delete()
+            
+        # If we still don't have SRT, ask the user
+        if not user_data[user_id]["srt_text"]:
+            await update.message.reply_text("✅ ទទួលបានវីដេអូរួចរាល់! វីដេអូនេះគ្មាន Subtitle ជាប់ជាមួយទេ សូមផ្ញើ File SRT ឬ អត្ថបទ SRT មកបន្តទៀត។")
+            return
+            
+    except Exception as e:
+        if os.path.exists(srt_path):
+            os.remove(srt_path)
+        await status_msg.edit_text(f"❌ មិនអាចទាញយកវីដេអូបានទេ: {e}")
+        return
+
+async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Processes incoming messages (videos, documents, SRT text)."""
+    # Exclude commands like /start
+    if update.message.text and update.message.text.startswith('/'):
+        return
+
+    user_id = update.message.from_user.id
+    if user_id not in user_data:
+        user_data[user_id] = {"video": None, "srt_text": None}
+
+    # 1. Video upload
+    if update.message.video:
+        video_file = await update.message.video.get_file()
+        video_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_input.mp4")
+        await process_video_file(update, context, user_id, video_file, video_path)
+
+    # 2. Document upload (could be SRT or Video)
+    elif update.message.document:
+        doc = update.message.document
+        file_name = doc.file_name.lower() if doc.file_name else ""
+        mime_type = doc.mime_type.lower() if doc.mime_type else ""
+        
+        # If it is an SRT file
+        if file_name.endswith('.srt') or mime_type == "application/x-subrip" or "srt" in mime_type:
+            srt_file = await doc.get_file()
+            srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}.srt")
+            
+            status_msg = await update.message.reply_text("📥 កំពុងទាញយក File Subtitle SRT...")
+            try:
+                await srt_file.download_to_drive(srt_path)
+                try:
+                    with open(srt_path, 'r', encoding='utf-8') as f:
+                        user_data[user_id]["srt_text"] = f.read()
+                except UnicodeDecodeError:
+                    try:
+                        with open(srt_path, 'r', encoding='utf-8-sig') as f:
+                            user_data[user_id]["srt_text"] = f.read()
+                    except Exception:
+                        with open(srt_path, 'r', encoding='latin1') as f:
+                            user_data[user_id]["srt_text"] = f.read()
+                
+                if os.path.exists(srt_path):
+                    os.remove(srt_path)
+                await status_msg.delete()
+                
+                if not user_data[user_id]["video"]:
+                    await update.message.reply_text("✅ ទទួលបាន File SRT រួចរាល់! សូមផ្ញើ File វីដេអូ (.mp4) មកបន្តទៀត។")
+                    return
+            except Exception as e:
+                if os.path.exists(srt_path):
+                    os.remove(srt_path)
+                await status_msg.edit_text(f"❌ មិនអាចទាញយក File SRT បានទេ: {e}")
+                return
+                
+        # If it is a Video file sent as document
+        elif file_name.endswith('.mp4') or mime_type.startswith('video/'):
+            video_file = await doc.get_file()
+            video_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_input.mp4")
+            await process_video_file(update, context, user_id, video_file, video_path)
+
+    # 3. Kuaishou video URL
+    elif update.message.text and ("kuaishou.com" in update.message.text.lower() or "kwaixiaodian.com" in update.message.text.lower()):
+        # Extract only the HTTP/HTTPS URL to avoid sharing descriptions crashing yt-dlp
+        url_match = re.search(r'(https?://[^\s"]+)', update.message.text)
+        url = url_match.group(1) if url_match else update.message.text.strip()
+        video_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_input.mp4")
+        status_msg = await update.message.reply_text("📥 កំពុងទាញយកវីដេអូពី Kuaishou... សូមរង់ចាំ")
+        download_success = await asyncio.to_thread(download_kuaishou_video, url, video_path)
+        
+        if download_success:
+            user_data[user_id]["video"] = video_path
+            await status_msg.delete()
+            
+            # Try to extract subtitles
+            srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
+            has_subtitles = extract_subtitles_from_video(video_path, srt_path)
+            if has_subtitles:
+                try:
+                    with open(srt_path, 'r', encoding='utf-8') as f:
+                        user_data[user_id]["srt_text"] = f.read()
+                except Exception:
+                    pass
+                if os.path.exists(srt_path):
+                    os.remove(srt_path)
+            
+            if not user_data[user_id]["srt_text"]:
+                await update.message.reply_text("✅ ទាញយកវីដេអូពី Kuaishou រួចរាល់! សូមផ្ញើ File SRT ឬ អត្ថបទ SRT មកបន្តទៀត។")
+                return
+        else:
+            await status_msg.edit_text("❌ ការទាញយកវីដេអូពី Kuaishou បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")
+            return
+
+    # 4. Direct SRT text copy-paste
+    elif update.message.text and "-->" in update.message.text:
+        user_data[user_id]["srt_text"] = update.message.text
+        if not user_data[user_id]["video"]:
+            await update.message.reply_text("✅ ទទួលបានអត្ថបទ SRT រួចរាល់! សូមផ្ញើ File វីដេអូ (.mp4) មកបន្តទៀត។")
+            return
+
+    # If both files/data are present, start dubbing process
+    if user_data[user_id]["video"] and user_data[user_id]["srt_text"]:
+        status_msg = await update.message.reply_text("⏳ កំពុងដំណើរការ Dubbing... សូមរង់ចាំមួយភ្នែត!")
+        
+        try:
+            output_video = await process_dubbing(user_id)
+            if output_video and os.path.exists(output_video):
+                await status_msg.edit_text("📤 ដំណើរការរួចរាល់! កំពុងផ្ញើវីដេអូចុងក្រោយត្រឡប់ទៅកាន់អ្នក...")
+                with open(output_video, 'rb') as video_file:
+                    await update.message.reply_video(
+                        video=video_file, 
+                        caption="🎥 វីដេអូដែលបានបញ្ចូលសំឡេងខ្មែររួចរាល់ជាស្ថាពរ! @Subtitle_movie_bot"
+                    )
+                await status_msg.delete()
+            else:
+                await status_msg.edit_text("❌ មានបញ្ហាក្នុងការបង្កើតវីដេអូ!")
+        except Exception as e:
+            await status_msg.edit_text(f"❌ Error: {str(e)}")
+        finally:
+            cleanup_user_files(user_id)
+
+def main():
+    if not BOT_TOKEN or BOT_TOKEN == "YOUR_TELEGRAM_BOT_TOKEN_HERE":
+        print("Error: Please specify a valid TELEGRAM_BOT_TOKEN in your .env file.")
+        return
+        
+    print("Starting Telegram Movie Subtitle Dubbing Bot...")
+    application = Application.builder().token(BOT_TOKEN).build()
+    
+    # Handlers
+    application.add_handler(CommandHandler("start", start))
+    application.add_handler(MessageHandler(filters.ALL, handle_message))
+    
+    application.run_polling()
+
+if __name__ == '__main__':
+    main()
