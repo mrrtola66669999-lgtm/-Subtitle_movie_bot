@@ -1,4 +1,11 @@
 import os
+# Limit threads to optimize memory and prevent OOM crashes on Render's 512MB RAM limit
+os.environ["OMP_NUM_THREADS"] = "1"
+os.environ["MKL_NUM_THREADS"] = "1"
+os.environ["OPENBLAS_NUM_THREADS"] = "1"
+os.environ["VECLIB_MAXIMUM_THREADS"] = "1"
+os.environ["NUMEXPR_NUM_THREADS"] = "1"
+
 import re
 import shutil
 import asyncio
@@ -190,6 +197,7 @@ def separate_vocals_and_music(audio_path, output_dir):
     # Use default model cache folder or C:\Users\...\AppData\Local\Temp on Windows
     separator = Separator(
         output_dir=output_dir,
+        sample_rate=32000,  # Downsample to 32kHz to save 27% memory during processing
         mdx_params={'hop_length': 1024, 'segment_size': 256, 'overlap': 0.02, 'batch_size': 1, 'enable_denoise': False}
     )
     # Load UVR-MDX-NET-Inst_3 ONNX model (lighter and much faster on CPU than Inst_HQ_3)
