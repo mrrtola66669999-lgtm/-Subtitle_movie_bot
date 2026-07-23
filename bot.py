@@ -538,7 +538,17 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "- ប្រើ `[ស្រី]` ឬ `ស្រី:` សម្រាប់សំឡេងស្រី\n\n"
         "នៅពេលទទួលបានឯកសារទាំងពីរនេះ ខ្ញុំនឹងចាប់ផ្តើមដំណើរការ Dubbing ជូនភ្លាមៗ!"
     )
-    await update.message.reply_text(welcome_text, parse_mode="Markdown")
+    
+    if not premium:
+        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium ($5)", callback_data="buy_premium")]]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        await update.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="Markdown")
+    else:
+        # Show an option to reset premium for testing purposes
+        reset_keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton(text="🔄 Reset Status ទៅជា Normal វិញ (សម្រាប់តេស្ត)", callback_data="reset_test_status")]
+        ])
+        await update.message.reply_text(welcome_text, reply_markup=reset_keyboard, parse_mode="Markdown")
 
 async def process_dubbing(user_id):
     """Main pipeline for processing video dubbing."""
