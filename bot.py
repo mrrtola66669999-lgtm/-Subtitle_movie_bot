@@ -206,7 +206,7 @@ def separate_vocals_and_music(audio_path, output_dir):
             
     return instrumental_path, vocals_path
 
-def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path, user_id):
+def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path, user_id, keep_bgm=True):
     """Mixes synthesized Khmer voice (100% volume) with separated BGM (15% volume), completely discarding Chinese vocals."""
     duration_ms = int(video_duration * 1000)
     
@@ -235,54 +235,58 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
     vocals_path = None
     bg_music = None
     
-    try:
-        # Step 1: Extract audio track from video using FFmpeg
-        print("Extracting original audio track from video...")
-        cmd = [
-            "ffmpeg", "-y",
-            "-i", video_path,
-            "-vn",
-            "-acodec", "pcm_s16le",
-            "-ar", "44100",
-            original_audio_path
-        ]
-        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        
-        # Step 2: Separate vocals and BGM using audio-separator
-        print("Running AI Audio Separator (vocal removal)...")
-        instrumental_path, vocals_path = separate_vocals_and_music(original_audio_path, DOWNLOAD_DIR)
-        
-        # Step 3: Load separated background music
-        if instrumental_path and os.path.exists(instrumental_path):
-            print("Successfully separated BGM. Loading BGM track...")
-            instrumental_audio = AudioSegment.from_file(instrumental_path)
-            
-            # Loop/slice BGM to match video duration
-            bg_music = instrumental_audio
-            while len(bg_music) < duration_ms:
-                bg_music += instrumental_audio
-            bg_music = bg_music[:duration_ms]
-            
-            # Duck BGM volume to exactly 15% (Volume 0.15 = -16.5 dB)
-            bg_music = bg_music.apply_gain(-16.5)
-        else:
-            raise Exception("Instrumental file not generated.")
-            
-    except Exception as e:
-        print(f"Error during AI Audio Separation: {e}. Falling back to silence.")
+    if not keep_bgm:
+        print("Muting original audio completely (fast mode). Generating silence track for background...")
         bg_music = AudioSegment.silent(duration=duration_ms, frame_rate=44100)
+    else:
+        try:
+            # Step 1: Extract audio track from video using FFmpeg
+            print("Extracting original audio track from video...")
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", video_path,
+                "-vn",
+                "-acodec", "pcm_s16le",
+                "-ar", "44100",
+                original_audio_path
+            ]
+            subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            
+            # Step 2: Separate vocals and BGM using audio-separator
+            print("Running AI Audio Separator (vocal removal)...")
+            instrumental_path, vocals_path = separate_vocals_and_music(original_audio_path, DOWNLOAD_DIR)
+            
+            # Step 3: Load separated background music
+            if instrumental_path and os.path.exists(instrumental_path):
+                print("Successfully separated BGM. Loading BGM track...")
+                instrumental_audio = AudioSegment.from_file(instrumental_path)
+                
+                # Loop/slice BGM to match video duration
+                bg_music = instrumental_audio
+                while len(bg_music) < duration_ms:
+                    bg_music += instrumental_audio
+                bg_music = bg_music[:duration_ms]
+                
+                # Duck BGM volume to exactly 15% (Volume 0.15 = -16.5 dB)
+                bg_music = bg_music.apply_gain(-16.5)
+            else:
+                raise Exception("Instrumental file not generated.")
+                
+        except Exception as e:
+            print(f"Error during AI Audio Separation: {e}. Falling back to silence.")
+            bg_music = AudioSegment.silent(duration=duration_ms, frame_rate=44100)
         
-    finally:
-        # Cleanup intermediate WAV files immediately to save disk space
-        if os.path.exists(original_audio_path):
-            try: os.remove(original_audio_path)
-            except Exception: pass
-        if instrumental_path and os.path.exists(instrumental_path):
-            try: os.remove(instrumental_path)
-            except Exception: pass
-        if vocals_path and os.path.exists(vocals_path):
-            try: os.remove(vocals_path)
-            except Exception: pass
+        finally:
+            # Cleanup intermediate WAV files immediately to save disk space
+            if os.path.exists(original_audio_path):
+                try: os.remove(original_audio_path)
+                except Exception: pass
+            if instrumental_path and os.path.exists(instrumental_path):
+                try: os.remove(instrumental_path)
+                except Exception: pass
+            if vocals_path and os.path.exists(vocals_path):
+                try: os.remove(vocals_path)
+                except Exception: pass
             
     # Overlay dubbed voices (Volume 1.0) onto background music (Volume 0.15)
     final_audio = bg_music.overlay(dubbed_audio)
@@ -358,7 +362,8 @@ async def process_dubbing(user_id):
         # 3. Mix timeline using Pydub
         video_duration = get_video_duration(video_path)
         mixed_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_dubbed.wav")
-        await asyncio.to_thread(mix_audio_timeline, subtitles, video_path, video_duration, mixed_audio_path, user_id)
+        keep_bgm = user_data[user_id].get("keep_bgm", True)
+        await asyncio.to_thread(mix_audio_timeline, subtitles, video_path, video_duration, mixed_audio_path, user_id, keep_bgm)
         
         # 4. Merge audio into video using FFmpeg
         merge_success = await asyncio.to_thread(merge_video_audio, video_path, mixed_audio_path, output_video_path)
@@ -645,13 +650,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user_data[user_id]["video"] and user_data[user_id]["srt_text"]:
         keyboard = [
             [
-                InlineKeyboardButton("👨 សំឡេងប្រុស (Pharith)", callback_data="voice_pref:male"),
-                InlineKeyboardButton("👩 សំឡេងស្រី (Sreymom)", callback_data="voice_pref:female")
+                InlineKeyboardButton("👨 ប្រុស (បិទភ្លេង - លឿន)", callback_data="voice_pref:male_fast"),
+                InlineKeyboardButton("👩 ស្រី (បិទភ្លេង - លឿន)", callback_data="voice_pref:female_fast")
+            ],
+            [
+                InlineKeyboardButton("👨 ប្រុស + ភ្លេងដើម (យឺត)", callback_data="voice_pref:male_bgm"),
+                InlineKeyboardButton("👩 ស្រី + ភ្លេងដើម (យឺត)", callback_data="voice_pref:female_bgm")
             ]
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await update.message.reply_text(
-            "🎭 សូមជ្រើសរើសប្រភេទសំឡេងនិយាយចម្បងសម្រាប់វីដេអូនេះ៖\n*(ចំណាំ៖ ប្រសិនបើក្នុងអត្ថបទ SRT មានចំណាំ tag ប្រុស ឬ ស្រី វានឹងប្តូរតាម tag នោះស្វ័យប្រវត្តិ)*",
+            "🎭 សូមជ្រើសរើសប្រភេទសំឡេង និងល្បឿនដំណើរការសម្រាប់វីដេអូនេះ៖\n*(ល្បឿនលឿន = បិទសំឡេងដើមចោលទាំងអស់ ៥-១០ វិនាទីរួចរាល់)*",
             reply_markup=reply_markup,
             parse_mode="Markdown"
         )
@@ -668,15 +677,30 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         user_data[user_id] = {"video": None, "srt_text": None}
         
     if data.startswith("voice_pref:"):
-        pref = data.split(":")[1]  # "male" or "female"
-        user_data[user_id]["default_voice"] = pref
+        pref = data.split(":")[1]  # "male_fast", "female_fast", "male_bgm", "female_bgm"
         
+        if pref == "male_fast":
+            user_data[user_id]["default_voice"] = "male"
+            user_data[user_id]["keep_bgm"] = False
+            voice_label = "👨 សំឡេងប្រុស (ល្បឿនលឿន - បិទភ្លេងដើម)"
+        elif pref == "female_fast":
+            user_data[user_id]["default_voice"] = "female"
+            user_data[user_id]["keep_bgm"] = False
+            voice_label = "👩 សំឡេងស្រី (ល្បឿនលឿន - បិទភ្លេងដើម)"
+        elif pref == "male_bgm":
+            user_data[user_id]["default_voice"] = "male"
+            user_data[user_id]["keep_bgm"] = True
+            voice_label = "👨 សំឡេងប្រុស + រក្សាភ្លេងដើម BGM (ល្បឿនធម្មតា)"
+        else: # female_bgm
+            user_data[user_id]["default_voice"] = "female"
+            user_data[user_id]["keep_bgm"] = True
+            voice_label = "👩 សំឡេងស្រី + រក្សាភ្លេងដើម BGM (ល្បឿនធម្មតា)"
+            
         # Check if we have the files
         if not user_data[user_id]["video"] or not user_data[user_id]["srt_text"]:
             await query.edit_message_text("❌ មិនអាចដំណើរការបានទេ ដោយសារបាត់ឯកសារវីដេអូ ឬ SRT។ សូមផ្ញើឯកសារម្តងទៀត។")
             return
             
-        voice_label = "👨 សំឡេងប្រុស (Pharith)" if pref == "male" else "👩 សំឡេងស្រី (Sreymom)"
         await query.edit_message_text(f"✅ បានជ្រើសរើស៖ {voice_label}\n⏳ កំពុងដំណើរការ Dubbing... សូមរង់ចាំមួយភ្នែត!")
         
         try:
