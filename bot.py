@@ -321,7 +321,7 @@ def merge_video_audio(video_path, audio_path, output_path):
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handler for /start command."""
     user_id = update.message.from_user.id
-    user_data[user_id] = {"video": None, "srt_text": None}
+    user_data[user_id] = {"video": None, "srt_text": None, "messages_to_delete": []}
     welcome_text = (
         "សួស្តី! ខ្ញុំជា Bot សម្រាប់បញ្ចូលសំឡេងខ្មែរ (Dubbing) ទៅក្នុងវីដេអូ។ 🎥🤖\n\n"
         "**របៀបប្រើប្រាស់៖**\n"
@@ -525,7 +525,10 @@ async def process_video_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
             
         # If we still don't have SRT, ask the user
         if not user_data[user_id]["srt_text"]:
-            await update.message.reply_text("✅ ទទួលបានវីដេអូរួចរាល់! វីដេអូនេះគ្មាន Subtitle ជាប់ជាមួយទេ សូមផ្ញើ File SRT ឬ អត្ថបទ SRT មកបន្តទៀត។")
+            no_sub_msg = await update.message.reply_text("✅ ទទួលបានវីដេអូរួចរាល់! វីដេអូនេះគ្មាន Subtitle ជាប់ជាមួយទេ សូមផ្ញើ File SRT ឬ អត្ថបទ SRT មកបន្តទៀត។")
+            if "messages_to_delete" not in user_data[user_id]:
+                user_data[user_id]["messages_to_delete"] = []
+            user_data[user_id]["messages_to_delete"].append(no_sub_msg.message_id)
             return
             
     except Exception as e:
@@ -542,7 +545,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     user_id = update.message.from_user.id
     if user_id not in user_data:
-        user_data[user_id] = {"video": None, "srt_text": None}
+        user_data[user_id] = {"video": None, "srt_text": None, "messages_to_delete": []}
 
     # 1. Video upload
     if update.message.video:
@@ -634,7 +637,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     os.remove(srt_path)
             
             if not user_data[user_id]["srt_text"]:
-                await update.message.reply_text("✅ ទទួលបានវីដេអូរួចរាល់! សូមផ្ញើ File SRT ឬ អត្ថបទ SRT មកបន្តទៀត ដើម្បីចាប់ផ្តើម Dubbing។")
+                no_sub_msg = await update.message.reply_text("✅ ទទួលបានវីដេអូរួចរាល់! សូមផ្ញើ File SRT ឬ អត្ថបទ SRT មកបន្តទៀត ដើម្បីចាប់ផ្តើម Dubbing។")
+                if "messages_to_delete" not in user_data[user_id]:
+                    user_data[user_id]["messages_to_delete"] = []
+                user_data[user_id]["messages_to_delete"].append(no_sub_msg.message_id)
                 return
         else:
             await status_msg.edit_text("❌ ការទាញយកវីដេអូពី Kuaishou បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")
@@ -671,7 +677,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
     data = query.data
     
     if user_id not in user_data:
-        user_data[user_id] = {"video": None, "srt_text": None}
+        user_data[user_id] = {"video": None, "srt_text": None, "messages_to_delete": []}
         
     if data.startswith("voice_pref:"):
         pref = data.split(":")[1]  # "male" or "female"
@@ -691,11 +697,16 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             return
             
         await query.edit_message_text(f"✅ បានជ្រើសរើស៖ {voice_label}\n⏳ កំពុងដំណើរការ Dubbing... សូមរង់ចាំមួយភ្នែត!")
+        if "messages_to_delete" not in user_data[user_id]:
+            user_data[user_id]["messages_to_delete"] = []
+        user_data[user_id]["messages_to_delete"].append(query.message.message_id)
         
         try:
             output_video = await process_dubbing(user_id)
             if output_video and os.path.exists(output_video):
-                await query.message.reply_text("📤 ដំណើរការរួចរាល់! កំពុងផ្ញើវីដេអូចុងក្រោយត្រឡប់ទៅកាន់អ្នក...")
+                sending_dubbed_msg = await query.message.reply_text("📤 ដំណើរការរួចរាល់! កំពុងផ្ញើវីដេអូចុងក្រោយត្រឡប់ទៅកាន់អ្នក...")
+                user_data[user_id]["messages_to_delete"].append(sending_dubbed_msg.message_id)
+                
                 with open(output_video, 'rb') as video_file:
                     await query.message.reply_video(
                         video=video_file, 
@@ -710,6 +721,14 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                         await context.bot.delete_message(chat_id=query.message.chat_id, message_id=srt_msg_id)
                     except Exception as e:
                         print(f"Error deleting user SRT message: {e}")
+                        
+                # Delete all tracked intermediate status messages
+                for msg_id in user_data[user_id].get("messages_to_delete", []):
+                    try:
+                        await context.bot.delete_message(chat_id=query.message.chat_id, message_id=msg_id)
+                    except Exception as e:
+                        print(f"Error deleting intermediate message: {e}")
+                user_data[user_id]["messages_to_delete"] = []
             else:
                 await query.message.reply_text("❌ មានបញ្ហាក្នុងការបង្កើតវីដេអូ!")
         except Exception as e:
