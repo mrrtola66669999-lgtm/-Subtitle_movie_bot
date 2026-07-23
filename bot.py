@@ -11,6 +11,10 @@ import shutil
 import asyncio
 import subprocess
 import urllib.request
+import sqlite3
+import time
+import random
+import string
 from dotenv import load_dotenv
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes, CallbackQueryHandler
@@ -346,13 +350,184 @@ def merge_video_audio(video_path, audio_path, output_path):
         print(f"FFmpeg Merge Error: {stderr_str}")
         return False
 
+# Database and Payment configurations
+DB_FILE = "users_premium.db"
+PREMIUM_PRICE_USD = 5.0
+active_payments = {}
+
+def init_db():
+    """Initializes the database and creates the users table."""
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            telegram_id INTEGER PRIMARY KEY,
+            is_premium BOOLEAN DEFAULT 0
+        )
+    """)
+    conn.commit()
+    conn.close()
+
+def get_user(telegram_id: int):
+    """Retrieves user details from database."""
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM users WHERE telegram_id = ?", (telegram_id,))
+    row = cursor.fetchone()
+    conn.close()
+    if row:
+        return dict(row)
+    return None
+
+def add_user(telegram_id: int):
+    """Adds a new user to the database."""
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    try:
+        cursor.execute("INSERT INTO users (telegram_id, is_premium) VALUES (?, 0)", (telegram_id,))
+        conn.commit()
+    except sqlite3.IntegrityError:
+        pass
+    conn.close()
+
+def activate_user_premium(telegram_id: int):
+    """Activates premium status for a user."""
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("UPDATE users SET is_premium = 1 WHERE telegram_id = ?", (telegram_id,))
+    conn.commit()
+    conn.close()
+
+def deactivate_user_premium(telegram_id: int):
+    """Deactivates premium status for a user (for testing)."""
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("UPDATE users SET is_premium = 0 WHERE telegram_id = ?", (telegram_id,))
+    conn.commit()
+    conn.close()
+
+def is_user_premium(telegram_id: int) -> bool:
+    user = get_user(telegram_id)
+    if not user:
+        add_user(telegram_id)
+        user = get_user(telegram_id)
+    return bool(user["is_premium"])
+
+async def call_bakong_api(transaction_id: str) -> str:
+    """Mock function simulating the Bakong check transaction API."""
+    await asyncio.sleep(0.5)
+    return "PENDING"
+
+async def check_payment_and_update(telegram_id: int, transaction_id: str, message_id: int, bot) -> str:
+    """Calls Bakong API and updates the bot UI if status changes from PENDING."""
+    status = await call_bakong_api(transaction_id)
+    if status == "SUCCESS":
+        activate_user_premium(telegram_id)
+        try:
+            await bot.edit_message_text(
+                chat_id=telegram_id,
+                message_id=message_id,
+                text="🎉 **ការទូទាត់ប្រាក់ជោគជ័យ!**\n\nសូមអបអរសាទរ! គណនីរបស់អ្នកត្រូវបានដំឡើងជា **Premium User** រួចរាល់ហើយ។ លោកអ្នកអាចប្រើប្រាស់មុខងារ Bot ទាំងអស់បានដោយសេរី។",
+                parse_mode="Markdown"
+            )
+        except Exception as e:
+            print(f"Failed to edit message: {e}")
+    elif status in ["FAILED", "EXPIRED"]:
+        try:
+            await bot.edit_message_text(
+                chat_id=telegram_id,
+                message_id=message_id,
+                text=f"❌ **ការទូទាត់ប្រាក់បរាជ័យ!**\n\nស្ថានភាព៖ {status}\nសូមសាកល្បងម្តងទៀត ឬទាក់ទងមកកាន់ Support។"
+            )
+        except Exception as e:
+            print(f"Failed to edit message: {e}")
+    return status
+
+async def payment_polling_task(telegram_id: int, transaction_id: str, message_id: int, bot):
+    """Smart polling job with dynamic interval delays (15s/30s/60s)."""
+    start_time = time.time()
+    user_pay = active_payments.get(telegram_id)
+    if not user_pay:
+        return
+    manual_event = user_pay["manual_event"]
+    
+    try:
+        while True:
+            elapsed = time.time() - start_time
+            if elapsed >= 300:
+                try:
+                    await bot.edit_message_text(
+                        chat_id=telegram_id,
+                        message_id=message_id,
+                        text="⏰ **ការទូទាត់ប្រាក់បានហួសពេល (Timeout)!**\n\nការទូទាត់ប្រឡងត្រូវបានលុបចោលដោយសារហួសកំណត់ ៥ នាទី។ សូមចុចទិញគម្រោងម្តងទៀត ប្រសិនបើចង់ទូទាត់ប្រាក់។"
+                    )
+                except Exception as e:
+                    print(f"Failed to edit message: {e}")
+                break
+                
+            if elapsed < 60:
+                interval = 15
+            elif elapsed < 180:
+                interval = 30
+            else:
+                interval = 60
+                
+            status = await check_payment_and_update(telegram_id, transaction_id, message_id, bot)
+            if status in ["SUCCESS", "FAILED", "EXPIRED"]:
+                break
+                
+            try:
+                await asyncio.wait_for(manual_event.wait(), timeout=interval)
+                manual_event.clear()
+            except asyncio.TimeoutError:
+                pass
+    except asyncio.CancelledError:
+        pass
+    finally:
+        if telegram_id in active_payments:
+            del active_payments[telegram_id]
+
+def start_payment_polling(telegram_id: int, transaction_id: str, message_id: int, bot):
+    """Launches the payment polling job in the background."""
+    cancel_active_payment(telegram_id)
+    manual_event = asyncio.Event()
+    task = asyncio.create_task(payment_polling_task(telegram_id, transaction_id, message_id, bot))
+    active_payments[telegram_id] = {
+        "task": task,
+        "manual_event": manual_event,
+        "cancelled": False
+    }
+
+def cancel_active_payment(telegram_id: int):
+    """Cancels any background polling tasks for the user."""
+    if telegram_id in active_payments:
+        task = active_payments[telegram_id]["task"]
+        task.cancel()
+        del active_payments[telegram_id]
+
+async def trigger_manual_check(telegram_id: int, transaction_id: str, message_id: int, bot) -> bool:
+    """Wakes up the sleeping background task to run check immediately."""
+    if telegram_id not in active_payments:
+        return False
+    status = await check_payment_and_update(telegram_id, transaction_id, message_id, bot)
+    if status == "PENDING" and telegram_id in active_payments:
+        active_payments[telegram_id]["manual_event"].set()
+    return True
+
 # Bot handlers
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handler for /start command."""
     user_id = update.message.from_user.id
     user_data[user_id] = {"video": None, "srt_text": None, "messages_to_delete": []}
+    
+    # Check premium status
+    premium = is_user_premium(user_id)
+    status_text = "💎 **Premium Member**" if premium else "❌ **Normal User** (មិនទាន់មាន Premium)"
+    
     welcome_text = (
-        "សួស្តី! ខ្ញុំជា Bot សម្រាប់បញ្ចូលសំឡេងខ្មែរ (Dubbing) ទៅក្នុងវីដេអូ។ 🎥🤖\n\n"
+        f"សួស្តី! ខ្ញុំជា Bot សម្រាប់បញ្ចូលសំឡេងខ្មែរ (Dubbing) ទៅក្នុងវីដេអូ។ 🎥🤖\n\n"
+        f"📋 ស្ថានភាពគណនីបច្ចុប្បន្ន៖ {status_text}\n\n"
         "**របៀបប្រើប្រាស់៖**\n"
         "១. ផ្ញើលីងវីដេអូ Kuaishou ឬ ផ្ញើ File វីដេអូ (.mp4) មកកាន់ខ្ញុំ\n"
         "២. ផ្ញើ File SRT ឬ ចម្លងអត្ថបទ SRT (Paste Text) ផ្ញើមកកាន់ខ្ញុំ\n\n"
@@ -591,6 +766,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     user_id = update.message.from_user.id
+    if not is_user_premium(user_id):
+        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium ($5)", callback_data="buy_premium")]]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        await update.message.reply_text(
+            "⚠️ **សូមទិញគម្រោង Premium ដើម្បីប្រើប្រាស់មុខងារនេះ!**\n\n"
+            "មុខងារសម្រាយវីដេអូត្រូវបានចាក់សោសម្រាប់តែ Premium Member ប៉ុណ្ណោះ។ "
+            "សូមចុចប៊ូតុងខាងក្រោមដើម្បីទូទាត់ប្រាក់ទិញគម្រោង Premium ក្នុងតម្លៃត្រឹមតែ **$5/រហូត**៖",
+            reply_markup=reply_markup,
+            parse_mode="Markdown"
+        )
+        return
+
     if user_id not in user_data:
         user_data[user_id] = {"video": None, "srt_text": None, "messages_to_delete": []}
 
@@ -758,6 +945,78 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
     if user_id not in user_data:
         user_data[user_id] = {"video": None, "srt_text": None, "messages_to_delete": []}
         
+    # PAYMENT HANDLERS
+    if data == "buy_premium":
+        txn_id = "TXN" + "".join(random.choices(string.ascii_uppercase + string.digits, k=10))
+        checkout_text = (
+            "💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium**\n\n"
+            f"💵 តម្លៃ៖ **${PREMIUM_PRICE_USD} USD**\n"
+            f"🆔 លេខប្រតិបត្តិការ (Txn ID)៖ `{txn_id}`\n\n"
+            "👇 សូមស្កេនរូបភាព QR ខាងក្រោមដើម្បីបង់ប្រាក់៖\n\n"
+            "```\n"
+            "   ┌─────────────────────────┐\n"
+            "   │                         │\n"
+            "   │    [ រូបភាព KHQR Code ]  │\n"
+            "   │                         │\n"
+            "   └─────────────────────────┘\n"
+            "```\n"
+            "💡 _ប្រព័ន្ធនឹងធ្វើការផ្ទៀងផ្ទាត់ដោយស្វ័យប្រវត្ត។ "
+            "បន្ទាប់ពីបង់ប្រាក់រួច លោកអ្នកអាចរង់ចាំ ឬចុចប៊ូតុង 'ផ្ទៀងផ្ទាត់' ដើម្បីឆែកភ្លាមៗ។_"
+        )
+        keyboard = [
+            [
+                InlineKeyboardButton(text="✅ ផ្ទៀងផ្ទាត់ (Verify)", callback_data=f"verify_payment:{txn_id}"),
+                InlineKeyboardButton(text="❌ បោះបង់ (Cancel)", callback_data="cancel_payment")
+            ]
+        ]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        checkout_msg = await query.message.reply_text(checkout_text, reply_markup=reply_markup, parse_mode="Markdown")
+        await query.message.delete()
+        start_payment_polling(user_id, txn_id, checkout_msg.message_id, context.bot)
+        return
+
+    elif data.startswith("verify_payment:"):
+        txn_id = data.split(":")[1]
+        success = await trigger_manual_check(user_id, txn_id, query.message.message_id, context.bot)
+        if success:
+            premium = is_user_premium(user_id)
+            if premium:
+                await query.answer("🎉 ការទូទាត់ប្រាក់ជោគជ័យ!")
+            else:
+                await query.answer("⏳ ការទូទាត់កំពុងរង់ចាំ (Pending)...", show_alert=True)
+        else:
+            await query.answer("❌ មិនមានប្រតិបត្តិការសកម្មសម្រាប់ការទូទាត់នេះទេ។", show_alert=True)
+        return
+
+    elif data == "cancel_payment":
+        cancel_active_payment(user_id)
+        await query.message.edit_text(
+            text="❌ **ការទូទាត់ប្រាក់ត្រូវបានបោះបង់!**\n\nលោកអ្នកបានចុចបោះបង់ការបង់ប្រាក់នេះ។ ប្រសិនបើចង់បង់ប្រាក់ម្តងទៀត សូមប្រើប្រាស់ Command /start ឡើងវិញបាទ។"
+        )
+        return
+
+    elif data == "reset_test_status":
+        deactivate_user_premium(user_id)
+        await query.answer("🔄 បាន Reset គណនីទៅជា Normal វិញរួចរាល់!", show_alert=True)
+        await query.message.delete()
+        welcome_text = (
+            f"សួស្តី! ខ្ញុំជា Bot សម្រាប់បញ្ចូលសំឡេងខ្មែរ (Dubbing) ទៅក្នុងវីដេអូ។ 🎥🤖\n\n"
+            f"📋 ស្ថានភាពគណនីបច្ចុប្បន្ន៖ ❌ **Normal User** (មិនទាន់មាន Premium)\n\n"
+            "**របៀបប្រើប្រាស់៖**\n"
+            "១. ផ្ញើលីងវីដេអូ Kuaishou ឬ ផ្ញើ File វីដេអូ (.mp4) មកកាន់ខ្ញុំ\n"
+            "២. ផ្ញើ File SRT ឬ ចម្លងអត្ថបទ SRT (Paste Text) ផ្ញើមកកាន់ខ្ញុំ\n\n"
+            "⚠️ **ចំណាំសំខាន់៖**\n"
+            "- ប្រព័ន្ធមិនគាំទ្រវីដេអូដែលមានប្រវែងលើសពី **៥ នាទី** ឡើយ។\n"
+            "- ប្រសិនបើក្នុងអត្ថបទ SRT មានទាំងសំឡេងប្រុស និងស្រីលាយគ្នា ប្រព័ន្ធនឹង**ប្តូរសំឡេងដោយស្វ័យប្រវត្តិ (Auto-Switch)** ទៅតាមបន្ទាត់នីមួយៗ។\n"
+            "- ប្រើ `[ប្រុស]` ឬ `ប្រុស:` សម្រាប់សំឡេងប្រុស\n"
+            "- ប្រើ `[ស្រី]` ឬ `ស្រី:` សម្រាប់សំឡេងស្រី\n\n"
+            "នៅពេលទទួលបានឯកសារទាំងពីរនេះ ខ្ញុំនឹងចាប់ផ្តើមដំណើរការ Dubbing ជូនភ្លាមៗ!"
+        )
+        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium ($5)", callback_data="buy_premium")]]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        await query.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="Markdown")
+        return
+
     if data.startswith("voice_pref:"):
         pref = data.split(":")[1]  # "male" or "female"
         
@@ -838,6 +1097,10 @@ def main():
     if not BOT_TOKEN or BOT_TOKEN == "YOUR_TELEGRAM_BOT_TOKEN_HERE":
         print("Error: Please specify a valid TELEGRAM_BOT_TOKEN in your .env file.")
         return
+        
+    # Initialize SQLite Database
+    init_db()
+    print("Database initialized successfully.")
         
     # Start health check server for Render Web Service compatibility
     threading.Thread(target=run_health_check_server, daemon=True).start()
