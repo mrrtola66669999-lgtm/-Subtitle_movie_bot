@@ -1,0 +1,7 @@
+python-telegram-bot>=20.0
+edge-tts
+pydub
+audio-separator
+onnxruntime
+yt-dlp
+python-dotenv
