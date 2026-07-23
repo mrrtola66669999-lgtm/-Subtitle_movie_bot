@@ -374,26 +374,33 @@ def crc16_ccitt(data: str) -> str:
     return f"{crc:04X}"
 
 def generate_khqr_string(account_id: str, name: str, city: str, amount: float, txn_id: str) -> str:
-    """Generates a standard EMVCo compliant NBC KHQR payload string for P2P/Individual accounts."""
+    """Generates a standard EMVCo compliant NBC KHQR payload string using the decoded working P2P KHR structure."""
+    # Convert USD to KHR (1 USD = 4000 KHR)
+    amount_khr = int(amount * 4000)
+    
     payload = "000201"  # Payload Format Indicator
-    payload += "010211" # Point of Initiation Method (Static for P2P/Individual transfers)
+    payload += "010211" # Point of Initiation Method (Static for P2P)
+    
+    # Tag 15: Bakong internal mapping (extracted from user's original QR code)
+    payload += "15311974011600520446BONG1000231208"
     
     # Tag 29: Merchant Account Info (P2P/Individual account layout)
     sub_00 = f"00{len(account_id):02d}{account_id}"
     payload += f"29{len(sub_00):02d}{sub_00}"
     
-    payload += "5303840"   # Currency: USD (840)
+    # Tag 52: Merchant Category Code (General)
+    payload += "52045999"
     
-    # Tag 54: Transaction Amount (Dynamic float/int formatting)
-    if amount == int(amount):
-        amount_str = str(int(amount))
-    else:
-        amount_str = f"{amount:.2f}"
+    # Tag 53: Currency (116 for KHR - Cambodian Riel)
+    payload += "5303116"
+    
+    # Tag 54: Transaction Amount in KHR
+    amount_str = str(amount_khr)
     payload += f"54{len(amount_str):02d}{amount_str}"
     
     payload += "5802KH"    # Country Code: KH
-    payload += f"59{len(name):02d}{name}"  # Merchant/Account Name
-    payload += f"60{len(city):02d}{city}"  # Merchant City
+    payload += "5911Tola Chenda"  # Registered Account Name
+    payload += "6010Phnom Penh"  # City
     
     payload += "6304" # CRC tag prefix
     return payload + crc16_ccitt(payload)
@@ -1098,9 +1105,10 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         # 2. Get QR Server URL
         qr_image_url = f"https://api.qrserver.com/v1/create-qr-code/?size=350x350&data={urllib.parse.quote(khqr_payload)}"
         
+        price_khr = int(price * 4000)
         checkout_text = (
             f"💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium ({days} ថ្ងៃ)**\n\n"
-            f"💵 តម្លៃ៖ **${price:.2f} USD (ប្រើប្រាស់បាន {days} ថ្ងៃ)**\n"
+            f"💵 តម្លៃ៖ **${price:.2f} USD (~{price_khr:,} KHR)** (ប្រើប្រាស់បាន {days} ថ្ងៃ)\n"
             f"🆔 លេខប្រតិបត្តិការ (Txn ID)៖ `{txn_id}`\n\n"
             "👇 សូមស្កេនរូបភាព QR ខាងក្រោមដើម្បីបង់ប្រាក់៖"
         )
