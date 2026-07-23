@@ -488,13 +488,17 @@ def download_kuaishou_video(url, output_path):
     direct_url = scrape_kuaishou_direct_url(url)
     if direct_url:
         try:
-            print(f"Scrape successful! Downloading direct MP4: {direct_url[:100]}...")
-            headers = {
-                'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1'
-            }
-            req = urllib.request.Request(direct_url, headers=headers)
-            with urllib.request.urlopen(req, timeout=30) as response, open(output_path, 'wb') as out_file:
-                shutil.copyfileobj(response, out_file)
+            print(f"Scrape successful! Downloading direct MP4 using curl: {direct_url[:100]}...")
+            cmd = [
+                "curl", "-L",
+                "--connect-timeout", "30",
+                "--retry", "3",
+                "--retry-delay", "2",
+                "-A", "Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1",
+                "-o", output_path,
+                direct_url
+            ]
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
                 print("Direct download complete.")
                 return True
