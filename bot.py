@@ -629,19 +629,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             user_data[user_id]["video"] = video_path
             await status_msg.delete()
             
-            # Send the video back to the user immediately so they can save it to Gallery/Photos
-            sending_msg = await update.message.reply_text("📤 កំពុងផ្ញើវីដេអូដើមជូនបង...")
-            try:
-                with open(video_path, 'rb') as video_file:
-                    await update.message.reply_video(
-                        video=video_file,
-                        caption="📥 នេះជាវីដេអូដើមដែលបានទាញយកពី Kuaishou រួចរាល់! បងអាចរក្សាទុកវាចូលក្នុង Gallery/Photos ដើម្បីយកទៅបង្កើត File SRT បាន។",
-                        write_timeout=300
-                    )
-                await sending_msg.delete()
-            except Exception as e:
-                await sending_msg.edit_text(f"❌ មិនអាចផ្ញើវីដេអូត្រឡប់ទៅវិញបានទេ៖ {e}")
-            
             # Try to extract subtitles
             srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
             has_subtitles = extract_subtitles_from_video(video_path, srt_path)
