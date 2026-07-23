@@ -414,9 +414,19 @@ def is_user_premium(telegram_id: int) -> bool:
         user = get_user(telegram_id)
     return bool(user["is_premium"])
 
+# Track check counts per transaction for testing simulation
+test_check_counts = {}
+
 async def call_bakong_api(transaction_id: str) -> str:
     """Mock function simulating the Bakong check transaction API."""
     await asyncio.sleep(0.5)
+    
+    # Simulate SUCCESS on the 3rd check (either automatic polling or manual click)
+    count = test_check_counts.get(transaction_id, 0) + 1
+    test_check_counts[transaction_id] = count
+    
+    if count >= 3:
+        return "SUCCESS"
     return "PENDING"
 
 async def check_payment_and_update(telegram_id: int, transaction_id: str, message_id: int, bot) -> str:
