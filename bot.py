@@ -704,10 +704,32 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         finally:
             cleanup_user_files(user_id)
 
+from http.server import BaseHTTPRequestHandler, HTTPServer
+import threading
+
+class HealthCheckHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-type", "text/plain")
+        self.end_headers()
+        self.wfile.write(b"Bot is running!")
+
+    def log_message(self, format, *args):
+        pass
+
+def run_health_check_server():
+    port = int(os.environ.get("PORT", 8080))
+    server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
+    print(f"Starting health check server on port {port}...")
+    server.serve_forever()
+
 def main():
     if not BOT_TOKEN or BOT_TOKEN == "YOUR_TELEGRAM_BOT_TOKEN_HERE":
         print("Error: Please specify a valid TELEGRAM_BOT_TOKEN in your .env file.")
         return
+        
+    # Start health check server for Render Web Service compatibility
+    threading.Thread(target=run_health_check_server, daemon=True).start()
         
     print("Starting Telegram Movie Subtitle Dubbing Bot...")
     application = Application.builder().token(BOT_TOKEN).build()
