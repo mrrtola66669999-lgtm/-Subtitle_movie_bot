@@ -355,6 +355,58 @@ DB_FILE = "users_premium.db"
 PREMIUM_PRICE_USD = 1.0
 active_payments = {}
 
+# Bakong KHQR configurations
+BAKONG_ACCOUNT_ID = "tola_chenda@bkrt"
+BAKONG_ACCOUNT_NAME = "Tola chenda"
+BAKONG_CITY = "Phnom Penh"
+
+def crc16_ccitt(data: str) -> str:
+    """Calculates EMVCo standard CRC16-CCITT checksum (initial value 0xFFFF)."""
+    crc = 0xFFFF
+    for char in data.encode('utf-8'):
+        crc ^= (char << 8)
+        for _ in range(8):
+            if crc & 0x8000:
+                crc = (crc << 1) ^ 0x1021
+            else:
+                crc <<= 1
+            crc &= 0xFFFF
+    return f"{crc:04X}"
+
+def generate_khqr_string(account_id: str, name: str, city: str, amount: float, txn_id: str) -> str:
+    """Generates a standard EMVCo compliant NBC KHQR payload string."""
+    payload = "000201"  # Payload Format Indicator
+    payload += "010212" # Point of Initiation Method (Dynamic)
+    
+    # Tag 29: Merchant Account Info (NBC Bakong)
+    guid = "kh.gov.nbc.bakong"
+    sub_00 = f"00{len(guid):02d}{guid}"
+    sub_01 = f"01{len(account_id):02d}{account_id}"
+    sub_02 = f"02{len(name):02d}{name}"
+    tag_29_val = sub_00 + sub_01 + sub_02
+    payload += f"29{len(tag_29_val):02d}{tag_29_val}"
+    
+    payload += "52045999"  # Merchant Category Code
+    payload += "5303840"   # Currency: USD (840)
+    
+    # Tag 54: Transaction Amount
+    amount_str = f"{amount:.2f}"
+    payload += f"54{len(amount_str):02d}{amount_str}"
+    
+    payload += "5802KH"    # Country Code: KH
+    payload += f"59{len(name):02d}{name}"  # Merchant Name
+    payload += f"60{len(city):02d}{city}"  # Merchant City
+    
+    # Tag 62: Additional Data (Bill Number & Memo)
+    memo = f"Premium {txn_id}"
+    sub_01_bill = f"01{len(txn_id):02d}{txn_id}"
+    sub_05_memo = f"05{len(memo):02d}{memo}"
+    tag_62_val = sub_01_bill + sub_05_memo
+    payload += f"62{len(tag_62_val):02d}{tag_62_val}"
+    
+    payload += "6304" # CRC tag prefix
+    return payload + crc16_ccitt(payload)
+
 def init_db():
     """Initializes the database and creates the users table."""
     conn = sqlite3.connect(DB_FILE)
@@ -482,23 +534,30 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
     if status == "SUCCESS":
         activate_user_premium(telegram_id, days=days)
         try:
-            await bot.edit_message_text(
+            await bot.delete_message(chat_id=telegram_id, message_id=message_id)
+        except Exception as e:
+            print(f"Failed to delete QR photo: {e}")
+        try:
+            await bot.send_message(
                 chat_id=telegram_id,
-                message_id=message_id,
                 text=f"🎉 **ការទូទាត់ប្រាក់ជោគជ័យ!**\n\nសូមអបអរសាទរ! គណនីរបស់អ្នកត្រូវបានដំឡើងជា **Premium User** រយៈពេល **{days} ថ្ងៃ** រួចរាល់ហើយ។ លោកអ្នកអាចប្រើប្រាស់មុខងារ Bot ទាំងអស់បានដោយសេរី។",
                 parse_mode="Markdown"
             )
         except Exception as e:
-            print(f"Failed to edit message: {e}")
+            print(f"Failed to send success message: {e}")
     elif status in ["FAILED", "EXPIRED"]:
         try:
-            await bot.edit_message_text(
+            await bot.delete_message(chat_id=telegram_id, message_id=message_id)
+        except Exception as e:
+            print(f"Failed to delete QR photo: {e}")
+        try:
+            await bot.send_message(
                 chat_id=telegram_id,
-                message_id=message_id,
-                text=f"❌ **ការទូទាត់ប្រាក់បរាជ័យ!**\n\nស្ថានភាព៖ {status}\nសូមសាកល្បងម្តងទៀត ឬទាក់ទងមកកាន់ Support។"
+                text=f"❌ **ការទូទាត់ប្រាក់បរាជ័យ!**\n\nស្ថានភាព៖ {status}\nសូមសាកល្បងម្តងទៀត ឬទាក់ទងមកកាន់ Support។",
+                parse_mode="Markdown"
             )
         except Exception as e:
-            print(f"Failed to edit message: {e}")
+            print(f"Failed to send failure message: {e}")
     return status
 
 async def payment_polling_task(telegram_id: int, transaction_id: str, message_id: int, bot):
@@ -1030,24 +1089,29 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         return
 
     elif data.startswith("buy_pack:"):
+        import urllib.parse
         parts = data.split(":")
         days = int(parts[1])
         price = float(parts[2])
         txn_id = "TXN" + "".join(random.choices(string.ascii_uppercase + string.digits, k=10))
         
+        # 1. Generate real NBC KHQR Payload
+        khqr_payload = generate_khqr_string(
+            account_id=BAKONG_ACCOUNT_ID,
+            name=BAKONG_ACCOUNT_NAME,
+            city=BAKONG_CITY,
+            amount=price,
+            txn_id=txn_id
+        )
+        
+        # 2. Get QR Server URL
+        qr_image_url = f"https://api.qrserver.com/v1/create-qr-code/?size=350x350&data={urllib.parse.quote(khqr_payload)}"
+        
         checkout_text = (
             f"💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium ({days} ថ្ងៃ)**\n\n"
             f"💵 តម្លៃ៖ **${price:.2f} USD (ប្រើប្រាស់បាន {days} ថ្ងៃ)**\n"
             f"🆔 លេខប្រតិបត្តិការ (Txn ID)៖ `{txn_id}`\n\n"
-            "👇 សូមស្កេនរូបភាព QR ខាងក្រោមដើម្បីបង់ប្រាក់៖\n\n"
-            "```\n"
-            "   ┌─────────────────────────┐\n"
-            "   │                         │\n"
-            "   │    [ រូបភាព KHQR Code ]  │\n"
-            "   │                         │\n"
-            "   └─────────────────────────┘\n"
-            "```\n"
-            "💡 _បន្ទាប់ពីបង់ប្រាក់រួចរាល់ សូមចុចប៊ូតុង '✅ ផ្ទៀងផ្ទាត់ (Verify)' ខាងក្រោមដើម្បីទទួលបានសិទ្ធិប្រើប្រាស់ភ្លាមៗ។_"
+            "👇 សូមស្កេនរូបភាព QR ខាងក្រោមដើម្បីបង់ប្រាក់៖"
         )
         keyboard = [
             [
@@ -1056,7 +1120,16 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             ]
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
-        await query.message.edit_text(checkout_text, reply_markup=reply_markup, parse_mode="Markdown")
+        
+        # Delete selection text message and send photo with checkout details
+        await query.message.delete()
+        await context.bot.send_photo(
+            chat_id=user_id,
+            photo=qr_image_url,
+            caption=checkout_text,
+            reply_markup=reply_markup,
+            parse_mode="Markdown"
+        )
         return
 
     elif data.startswith("verify_payment:"):
@@ -1073,7 +1146,12 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
 
     elif data == "cancel_payment":
         cancel_active_payment(user_id)
-        await query.message.edit_text(
+        try:
+            await query.message.delete()
+        except Exception as e:
+            print(f"Failed to delete QR photo on cancel: {e}")
+        await context.bot.send_message(
+            chat_id=user_id,
             text="❌ **ការទូទាត់ប្រាក់ត្រូវបានបោះបង់!**\n\nលោកអ្នកបានចុចបោះបង់ការបង់ប្រាក់នេះ។ ប្រសិនបើចង់បង់ប្រាក់ម្តងទៀត សូមប្រើប្រាស់ Command /start ឡើងវិញបាទ។"
         )
         return
