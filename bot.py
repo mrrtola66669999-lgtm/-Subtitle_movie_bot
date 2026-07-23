@@ -294,6 +294,25 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
     # Export mixed audio to WAV
     final_audio.export(output_audio_path, format="wav")
 
+def compress_video(input_path, output_path):
+    """Compresses a video to make its file size extremely small (1-2MB) for fast upload."""
+    cmd = [
+        "ffmpeg", "-y",
+        "-i", input_path,
+        "-c:v", "libx264",
+        "-preset", "ultrafast",
+        "-crf", "28",
+        "-c:a", "aac",
+        "-b:a", "128k",
+        output_path
+    ]
+    try:
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        return True
+    except Exception as e:
+        print(f"Video compression failed: {e}")
+        return False
+
 def merge_video_audio(video_path, audio_path, output_path):
     """Replaces original video audio with the new audio track using FFmpeg."""
     cmd = [
@@ -628,6 +647,41 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 
             user_data[user_id]["video"] = video_path
             await status_msg.delete()
+            
+            # Compress and send a lightweight version of the video back to the user for Gemini SRT generation
+            compress_status = await update.message.reply_text("⚡ កំពុងបង្រួមវីដេអូដើមឱ្យស្រាល ដើម្បីផ្ញើជូនបងបានលឿន...")
+            compressed_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_compressed_original.mp4")
+            
+            compress_success = await asyncio.to_thread(compress_video, video_path, compressed_path)
+            
+            if compress_success and os.path.exists(compressed_path):
+                await compress_status.edit_text("📤 កំពុងផ្ញើវីដេអូដើមជូនបង...")
+                try:
+                    with open(compressed_path, 'rb') as video_file:
+                        await update.message.reply_video(
+                            video=video_file,
+                            caption="📥 នេះជាវីដេអូដើមដែលបានទាញយកពី Kuaishou រួចរាល់! បងអាចរក្សាទុកវាចូលក្នុង Gallery/Photos ដើម្បីយកទៅបង្កើត File SRT ក្នុង Gemini បានបាទ។",
+                            write_timeout=300
+                        )
+                    await compress_status.delete()
+                except Exception as e:
+                    await compress_status.edit_text(f"❌ មិនអាចផ្ញើវីដេអូត្រឡប់ទៅវិញបានទេ៖ {e}")
+                finally:
+                    if os.path.exists(compressed_path):
+                        os.remove(compressed_path)
+            else:
+                # Fallback to sending original if compression failed
+                await compress_status.edit_text("📤 កំពុងផ្ញើវីដេអូដើមជូនបង (ទំហំដើម)...")
+                try:
+                    with open(video_path, 'rb') as video_file:
+                        await update.message.reply_video(
+                            video=video_file,
+                            caption="📥 នេះជាវីដេអូដើមដែលបានទាញយកពី Kuaishou រួចរាល់! បងអាចរក្សាទុកវាចូលក្នុង Gallery/Photos ដើម្បីយកទៅបង្កើត File SRT ក្នុង Gemini បានបាទ។",
+                            write_timeout=300
+                        )
+                    await compress_status.delete()
+                except Exception as e:
+                    await compress_status.edit_text(f"❌ មិនអាចផ្ញើវីដេអូត្រឡប់ទៅវិញបានទេ៖ {e}")
             
             # Try to extract subtitles
             srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
