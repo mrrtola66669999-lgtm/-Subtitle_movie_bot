@@ -505,7 +505,7 @@ def download_kuaishou_video(url, output_path):
     cmd = [
         "yt-dlp",
         "-o", output_path,
-        "-f", "best[height<=480][ext=mp4]/best[ext=mp4]/best", # Download mobile-optimized resolution to keep file sizes under 2-5MB
+        "-f", "best[height<=720][ext=mp4]/best[ext=mp4]/best", # Download 720p HD resolution to ensure crystal clear quality and correct aspect ratio
         url
     ]
     try:
