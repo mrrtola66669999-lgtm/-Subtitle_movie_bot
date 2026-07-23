@@ -716,13 +716,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user_data[user_id]["video"] and user_data[user_id]["srt_text"]:
         keyboard = [
             [
-                InlineKeyboardButton("👨 សំឡេងប្រុស (Pharith)", callback_data="voice_pref:male"),
-                InlineKeyboardButton("👩 សំឡេងស្រី (Sreymom)", callback_data="voice_pref:female")
+                InlineKeyboardButton("👨 ប្រុស (បិទភ្លេង - លឿន)", callback_data="voice_pref:male_fast"),
+                InlineKeyboardButton("👩 ស្រី (បិទភ្លេង - លឿន)", callback_data="voice_pref:female_fast")
+            ],
+            [
+                InlineKeyboardButton("👨 ប្រុស + ភ្លេងដើម (BGM)", callback_data="voice_pref:male_bgm"),
+                InlineKeyboardButton("👩 ស្រី + ភ្លេងដើម (BGM)", callback_data="voice_pref:female_bgm")
             ]
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await update.message.reply_text(
-            "🎭 សូមជ្រើសរើសប្រភេទសំឡេងនិយាយសម្រាប់វីដេអូនេះ៖",
+            "🎭 សូមជ្រើសរើសប្រភេទសំឡេង និងជម្រើសភ្លេងផ្ទៃក្រោយ BGM សម្រាប់វីដេអូនេះ៖",
             reply_markup=reply_markup
         )
 
@@ -738,16 +742,24 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         user_data[user_id] = {"video": None, "srt_text": None, "messages_to_delete": []}
         
     if data.startswith("voice_pref:"):
-        pref = data.split(":")[1]  # "male" or "female"
+        pref = data.split(":")[1]  # "male_fast", "female_fast", "male_bgm", "female_bgm"
         
-        if pref == "male":
+        if pref == "male_fast":
             user_data[user_id]["default_voice"] = "male"
-            user_data[user_id]["keep_bgm"] = False  # Always fast mode (mute original audio completely)
-            voice_label = "👨 សំឡេងប្រុស (Pharith)"
-        else: # female
+            user_data[user_id]["keep_bgm"] = False
+            voice_label = "👨 សំឡេងប្រុស (បិទភ្លេង - លឿន)"
+        elif pref == "female_fast":
             user_data[user_id]["default_voice"] = "female"
-            user_data[user_id]["keep_bgm"] = False  # Always fast mode (mute original audio completely)
-            voice_label = "👩 សំឡេងស្រី (Sreymom)"
+            user_data[user_id]["keep_bgm"] = False
+            voice_label = "👩 សំឡេងស្រី (បិទភ្លេង - លឿន)"
+        elif pref == "male_bgm":
+            user_data[user_id]["default_voice"] = "male"
+            user_data[user_id]["keep_bgm"] = True
+            voice_label = "👨 សំឡេងប្រុស + ភ្លេងដើម BGM (ល្បឿនធម្មតា)"
+        else: # female_bgm
+            user_data[user_id]["default_voice"] = "female"
+            user_data[user_id]["keep_bgm"] = True
+            voice_label = "👩 សំឡេងស្រី + ភ្លេងដើម BGM (ល្បឿនធម្មតា)"
             
         # Check if we have the files
         if not user_data[user_id]["video"] or not user_data[user_id]["srt_text"]:
