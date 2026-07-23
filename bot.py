@@ -325,11 +325,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     welcome_text = (
         "សួស្តី! ខ្ញុំជា Bot សម្រាប់បញ្ចូលសំឡេងខ្មែរ (Dubbing) ទៅក្នុងវីដេអូ។ 🎥🤖\n\n"
         "**របៀបប្រើប្រាស់៖**\n"
-        "១. ផ្ញើ File វីដេអូ (.mp4) មកកាន់ខ្ញុំ\n"
+        "១. ផ្ញើលីងវីដេអូ Kuaishou ឬ ផ្ញើ File វីដេអូ (.mp4) មកកាន់ខ្ញុំ\n"
         "២. ផ្ញើ File SRT ឬ ចម្លងអត្ថបទ SRT (Paste Text) ផ្ញើមកកាន់ខ្ញុំ\n\n"
-        "**កំណត់សម្គាល់ក្នុង File SRT (ដើម្បីប្តូរសំឡេង):**\n"
-        "- ប្រើ `[ប្រុស]` ឬ `ប្រុស:` សម្រាប់សំឡេងប្រុស (Piseth)\n"
-        "- ប្រើ `[ស្រី]` ឬ `ស្រី:` សម្រាប់សំឡេងស្រី (Sreymom)\n\n"
+        "⚠️ **ចំណាំសំខាន់៖**\n"
+        "- ប្រព័ន្ធមិនគាំទ្រវីដេអូដែលមានប្រវែងលើសពី **៥ នាទី** ឡើយ។\n"
+        "- ប្រើ `[ប្រុស]` ឬ `ប្រុស:` សម្រាប់សំឡេងប្រុស\n"
+        "- ប្រើ `[ស្រី]` ឬ `ស្រី:` សម្រាប់សំឡេងស្រី\n\n"
         "នៅពេលទទួលបានឯកសារទាំងពីរនេះ ខ្ញុំនឹងចាប់ផ្តើមដំណើរការ Dubbing ជូនភ្លាមៗ!"
     )
     await update.message.reply_text(welcome_text, parse_mode="Markdown")
@@ -497,6 +498,15 @@ async def process_video_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
     srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
     try:
         await video_file.download_to_drive(video_path)
+        
+        # Check video duration
+        video_duration = get_video_duration(video_path)
+        if video_duration > 300:
+            if os.path.exists(video_path):
+                os.remove(video_path)
+            await status_msg.edit_text("⚠️ វីដេអូរបស់បងមានប្រវែងលើសពី ៥ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ៥ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
+            return
+            
         user_data[user_id]["video"] = video_path
         await status_msg.delete()
         
@@ -608,6 +618,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         download_success = await asyncio.to_thread(download_kuaishou_video, url, video_path)
         
         if download_success:
+            # Check video duration
+            video_duration = get_video_duration(video_path)
+            if video_duration > 300:
+                if os.path.exists(video_path):
+                    os.remove(video_path)
+                await status_msg.edit_text("⚠️ វីដេអូនៅក្នុង Link របស់បងមានប្រវែងលើសពី ៥ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ៥ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
+                return
+                
             user_data[user_id]["video"] = video_path
             await status_msg.delete()
             
