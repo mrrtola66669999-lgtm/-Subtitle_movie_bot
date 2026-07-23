@@ -382,7 +382,6 @@ def generate_khqr_string(account_id: str, name: str, city: str, amount: float, t
     sub_00 = f"00{len(account_id):02d}{account_id}"
     payload += f"29{len(sub_00):02d}{sub_00}"
     
-    payload += "52045999"  # Merchant Category Code
     payload += "5303840"   # Currency: USD (840)
     
     # Tag 54: Transaction Amount (Dynamic float/int formatting)
@@ -395,10 +394,6 @@ def generate_khqr_string(account_id: str, name: str, city: str, amount: float, t
     payload += "5802KH"    # Country Code: KH
     payload += f"59{len(name):02d}{name}"  # Merchant/Account Name
     payload += f"60{len(city):02d}{city}"  # Merchant City
-    
-    # Tag 62: Additional Data (Bill Number / Transaction ID)
-    sub_01_bill = f"01{len(txn_id):02d}{txn_id}"
-    payload += f"62{len(sub_01_bill):02d}{sub_01_bill}"
     
     payload += "6304" # CRC tag prefix
     return payload + crc16_ccitt(payload)
