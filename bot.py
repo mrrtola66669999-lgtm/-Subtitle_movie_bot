@@ -352,7 +352,7 @@ def merge_video_audio(video_path, audio_path, output_path):
 
 # Database and Payment configurations
 DB_FILE = "users_premium.db"
-PREMIUM_PRICE_USD = 5.0
+PREMIUM_PRICE_USD = 1.0
 active_payments = {}
 
 def init_db():
@@ -362,10 +362,16 @@ def init_db():
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS users (
             telegram_id INTEGER PRIMARY KEY,
-            is_premium BOOLEAN DEFAULT 0
+            is_premium BOOLEAN DEFAULT 0,
+            premium_until INTEGER DEFAULT 0
         )
     """)
-    conn.commit()
+    # Migration: Add premium_until column if it doesn't exist
+    try:
+        cursor.execute("ALTER TABLE users ADD COLUMN premium_until INTEGER DEFAULT 0")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass  # Column already exists
     conn.close()
 
 def get_user(telegram_id: int):
@@ -385,25 +391,42 @@ def add_user(telegram_id: int):
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
     try:
-        cursor.execute("INSERT INTO users (telegram_id, is_premium) VALUES (?, 0)", (telegram_id,))
+        cursor.execute("INSERT INTO users (telegram_id, is_premium, premium_until) VALUES (?, 0, 0)", (telegram_id,))
         conn.commit()
     except sqlite3.IntegrityError:
         pass
     conn.close()
 
-def activate_user_premium(telegram_id: int):
-    """Activates premium status for a user."""
+def activate_user_premium(telegram_id: int, days: int = 1):
+    """Activates or extends premium status for a user by a number of days."""
+    user = get_user(telegram_id)
+    now = int(time.time())
+    
+    current_expiry = 0
+    if user:
+        current_expiry = user.get("premium_until", 0)
+        if current_expiry is None:
+            current_expiry = 0
+        
+    if current_expiry > now:
+        # User is already premium, extend their subscription!
+        new_expiry = current_expiry + (days * 86400)
+    else:
+        # User is expired or new, start subscription from now!
+        new_expiry = now + (days * 86400)
+        
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
-    cursor.execute("UPDATE users SET is_premium = 1 WHERE telegram_id = ?", (telegram_id,))
+    cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (new_expiry, telegram_id))
     conn.commit()
     conn.close()
+    print(f"Premium activated until {new_expiry} for User ID: {telegram_id}")
 
 def deactivate_user_premium(telegram_id: int):
     """Deactivates premium status for a user (for testing)."""
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
-    cursor.execute("UPDATE users SET is_premium = 0 WHERE telegram_id = ?", (telegram_id,))
+    cursor.execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (telegram_id,))
     conn.commit()
     conn.close()
 
@@ -412,7 +435,31 @@ def is_user_premium(telegram_id: int) -> bool:
     if not user:
         add_user(telegram_id)
         user = get_user(telegram_id)
-    return bool(user["is_premium"])
+    
+    now = int(time.time())
+    # Support both old is_premium boolean and new premium_until timestamp for backward compatibility
+    if user.get("premium_until", 0) > now or user.get("is_premium", 0) == 1:
+        return True
+    return False
+
+def get_premium_status_text(telegram_id: int) -> str:
+    user = get_user(telegram_id)
+    if not user:
+        return "❌ **Normal User** (មិនទាន់មាន Premium)"
+        
+    from datetime import datetime
+    now = int(time.time())
+    expiry = user.get("premium_until", 0)
+    if expiry is None:
+        expiry = 0
+    
+    if expiry > now:
+        dt_object = datetime.fromtimestamp(expiry)
+        expiry_str = dt_object.strftime("%d/%m/%Y %H:%M:%S")
+        return f"💎 **Premium Member** (ប្រើប្រាស់បានរហូតដល់៖ `{expiry_str}`)"
+    elif user.get("is_premium", 0) == 1:
+        return "💎 **Premium Member** (ពេញជីវិត)"
+    return "❌ **Normal User** (មិនទាន់មាន Premium)"
 
 # Track check counts per transaction for testing simulation
 test_check_counts = {}
@@ -533,7 +580,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     # Check premium status
     premium = is_user_premium(user_id)
-    status_text = "💎 **Premium Member**" if premium else "❌ **Normal User** (មិនទាន់មាន Premium)"
+    status_text = get_premium_status_text(user_id)
     
     welcome_text = (
         f"សួស្តី! ខ្ញុំជា Bot សម្រាប់បញ្ចូលសំឡេងខ្មែរ (Dubbing) ទៅក្នុងវីដេអូ។ 🎥🤖\n\n"
@@ -550,7 +597,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     
     if not premium:
-        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium ($5)", callback_data="buy_premium")]]
+        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium 1 ថ្ងៃ ($1)", callback_data="buy_premium")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await update.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="Markdown")
     else:
@@ -787,12 +834,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     user_id = update.message.from_user.id
     if not is_user_premium(user_id):
-        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium ($5)", callback_data="buy_premium")]]
+        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium 1 ថ្ងៃ ($1)", callback_data="buy_premium")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await update.message.reply_text(
             "⚠️ **សូមទិញគម្រោង Premium ដើម្បីប្រើប្រាស់មុខងារនេះ!**\n\n"
             "មុខងារសម្រាយវីដេអូត្រូវបានចាក់សោសម្រាប់តែ Premium Member ប៉ុណ្ណោះ។ "
-            "សូមចុចប៊ូតុងខាងក្រោមដើម្បីទូទាត់ប្រាក់ទិញគម្រោង Premium ក្នុងតម្លៃត្រឹមតែ **$5/រហូត**៖",
+            "សូមចុចប៊ូតុងខាងក្រោមដើម្បីទូទាត់ប្រាក់ទិញគម្រោង Premium ក្នុងតម្លៃត្រឹមតែ **$1.00/១ថ្ងៃ**៖",
             reply_markup=reply_markup,
             parse_mode="Markdown"
         )
@@ -969,8 +1016,8 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
     if data == "buy_premium":
         txn_id = "TXN" + "".join(random.choices(string.ascii_uppercase + string.digits, k=10))
         checkout_text = (
-            "💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium**\n\n"
-            f"💵 តម្លៃ៖ **${PREMIUM_PRICE_USD} USD**\n"
+            "💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium (១ ថ្ងៃ)**\n\n"
+            f"💵 តម្លៃ៖ **${PREMIUM_PRICE_USD:.2f} USD (ប្រើប្រាស់បាន ២៤ ម៉ោង)**\n"
             f"🆔 លេខប្រតិបត្តិការ (Txn ID)៖ `{txn_id}`\n\n"
             "👇 សូមស្កេនរូបភាព QR ខាងក្រោមដើម្បីបង់ប្រាក់៖\n\n"
             "```\n"
@@ -1026,7 +1073,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             "- ប្រើ `[ស្រី]` ឬ `ស្រី:` សម្រាប់សំឡេងស្រី\n\n"
             "នៅពេលទទួលបានឯកសារទាំងពីរនេះ ខ្ញុំនឹងចាប់ផ្តើមដំណើរការ Dubbing ជូនភ្លាមៗ!"
         )
-        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium ($5)", callback_data="buy_premium")]]
+        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium 1 ថ្ងៃ ($1)", callback_data="buy_premium")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await query.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="Markdown")
         return
