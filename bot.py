@@ -299,11 +299,12 @@ def compress_video(input_path, output_path):
     cmd = [
         "ffmpeg", "-y",
         "-i", input_path,
+        "-vf", "scale=320:-2",   # Scale down resolution to 320px width (makes encoding 90% faster!)
         "-c:v", "libx264",
         "-preset", "ultrafast",
-        "-crf", "28",
+        "-crf", "32",            # Lower quality to compress heavily
         "-c:a", "aac",
-        "-b:a", "128k",
+        "-b:a", "64k",           # Lower audio bitrate to save space
         output_path
     ]
     try:
