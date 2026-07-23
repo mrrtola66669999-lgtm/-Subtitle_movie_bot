@@ -980,8 +980,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             "   │                         │\n"
             "   └─────────────────────────┘\n"
             "```\n"
-            "💡 _ប្រព័ន្ធនឹងធ្វើការផ្ទៀងផ្ទាត់ដោយស្វ័យប្រវត្ត។ "
-            "បន្ទាប់ពីបង់ប្រាក់រួច លោកអ្នកអាចរង់ចាំ ឬចុចប៊ូតុង 'ផ្ទៀងផ្ទាត់' ដើម្បីឆែកភ្លាមៗ។_"
+            "💡 _បន្ទាប់ពីបង់ប្រាក់រួចរាល់ សូមចុចប៊ូតុង '✅ ផ្ទៀងផ្ទាត់ (Verify)' ខាងក្រោមដើម្បីទទួលបានសិទ្ធិប្រើប្រាស់ភ្លាមៗ។_"
         )
         keyboard = [
             [
@@ -990,22 +989,17 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             ]
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
-        checkout_msg = await query.message.reply_text(checkout_text, reply_markup=reply_markup, parse_mode="Markdown")
+        await query.message.reply_text(checkout_text, reply_markup=reply_markup, parse_mode="Markdown")
         await query.message.delete()
-        start_payment_polling(user_id, txn_id, checkout_msg.message_id, context.bot)
         return
 
     elif data.startswith("verify_payment:"):
         txn_id = data.split(":")[1]
-        success = await trigger_manual_check(user_id, txn_id, query.message.message_id, context.bot)
-        if success:
-            premium = is_user_premium(user_id)
-            if premium:
-                await query.answer("🎉 ការទូទាត់ប្រាក់ជោគជ័យ!")
-            else:
-                await query.answer("⏳ ការទូទាត់កំពុងរង់ចាំ (Pending)...", show_alert=True)
+        status = await check_payment_and_update(user_id, txn_id, query.message.message_id, context.bot)
+        if status == "SUCCESS":
+            await query.answer("🎉 ការទូទាត់ប្រាក់ជោគជ័យ!")
         else:
-            await query.answer("❌ មិនមានប្រតិបត្តិការសកម្មសម្រាប់ការទូទាត់នេះទេ។", show_alert=True)
+            await query.answer("⏳ ការទូទាត់កំពុងរង់ចាំ (Pending)... សូមទូទាត់ប្រាក់ រួចរង់ចាំ ២-៣ វិនាទី សាកល្បងចុចម្តងទៀតបាទ។", show_alert=True)
         return
 
     elif data == "cancel_payment":
