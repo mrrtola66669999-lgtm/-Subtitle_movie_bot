@@ -333,8 +333,12 @@ def merge_video_audio(video_path, audio_path, output_path):
         "-i", audio_path,
         "-map", "0:v",        # Map video stream from input 0
         "-map", "1:a",        # Map audio stream from input 1
-        "-c:v", "copy",       # Copy video stream directly without re-encoding (instantaneous, 0 RAM, 0% OOM crash!)
+        "-vf", "scale='min(480,iw)':-2", # Downscale to 480p width if larger to save memory and size, keeping aspect ratio
+        "-c:v", "libx264",    # Re-encode to H.264
+        "-preset", "ultrafast", # Fast encoding on CPU
+        "-crf", "24",         # Good mobile-optimized quality (clear and crisp on phones)
         "-c:a", "aac",        # Encode audio to AAC
+        "-b:a", "64k",        # Compress audio to save size
         "-shortest",          # Match the shortest input's duration
         output_path
     ]
