@@ -618,7 +618,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     await update.message.reply_video(
                         video=video_file,
                         caption="📥 នេះជាវីដេអូដើមដែលបានទាញយកពី Kuaishou រួចរាល់! បងអាចរក្សាទុកវាចូលក្នុង Gallery/Photos ដើម្បីយកទៅបង្កើត File SRT បាន។",
-                        write_timeout=120
+                        write_timeout=300
                     )
                 await sending_msg.delete()
             except Exception as e:
@@ -711,7 +711,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                     await query.message.reply_video(
                         video=video_file, 
                         caption="🎥 វីដេអូដែលបានបញ្ចូលសំឡេងខ្មែររួចរាល់ជាស្ថាពរ! @Subtitle_movie_bot",
-                        write_timeout=120
+                        write_timeout=300
                     )
                 
                 # Delete user's SRT message from Telegram to clean up chat history
