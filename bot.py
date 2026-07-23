@@ -476,16 +476,16 @@ async def call_bakong_api(transaction_id: str) -> str:
         return "SUCCESS"
     return "PENDING"
 
-async def check_payment_and_update(telegram_id: int, transaction_id: str, message_id: int, bot) -> str:
+async def check_payment_and_update(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1) -> str:
     """Calls Bakong API and updates the bot UI if status changes from PENDING."""
     status = await call_bakong_api(transaction_id)
     if status == "SUCCESS":
-        activate_user_premium(telegram_id)
+        activate_user_premium(telegram_id, days=days)
         try:
             await bot.edit_message_text(
                 chat_id=telegram_id,
                 message_id=message_id,
-                text="🎉 **ការទូទាត់ប្រាក់ជោគជ័យ!**\n\nសូមអបអរសាទរ! គណនីរបស់អ្នកត្រូវបានដំឡើងជា **Premium User** រួចរាល់ហើយ។ លោកអ្នកអាចប្រើប្រាស់មុខងារ Bot ទាំងអស់បានដោយសេរី។",
+                text=f"🎉 **ការទូទាត់ប្រាក់ជោគជ័យ!**\n\nសូមអបអរសាទរ! គណនីរបស់អ្នកត្រូវបានដំឡើងជា **Premium User** រយៈពេល **{days} ថ្ងៃ** រួចរាល់ហើយ។ លោកអ្នកអាចប្រើប្រាស់មុខងារ Bot ទាំងអស់បានដោយសេរី។",
                 parse_mode="Markdown"
             )
         except Exception as e:
@@ -597,7 +597,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     
     if not premium:
-        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium 1 ថ្ងៃ ($1)", callback_data="buy_premium")]]
+        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await update.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="Markdown")
     else:
@@ -834,12 +834,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     user_id = update.message.from_user.id
     if not is_user_premium(user_id):
-        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium 1 ថ្ងៃ ($1)", callback_data="buy_premium")]]
+        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await update.message.reply_text(
             "⚠️ **សូមទិញគម្រោង Premium ដើម្បីប្រើប្រាស់មុខងារនេះ!**\n\n"
             "មុខងារសម្រាយវីដេអូត្រូវបានចាក់សោសម្រាប់តែ Premium Member ប៉ុណ្ណោះ។ "
-            "សូមចុចប៊ូតុងខាងក្រោមដើម្បីទូទាត់ប្រាក់ទិញគម្រោង Premium ក្នុងតម្លៃត្រឹមតែ **$1.00/១ថ្ងៃ**៖",
+            "សូមចុចប៊ូតុងខាងក្រោមដើម្បីទូទាត់ប្រាក់ទិញគម្រោង Premium ៖",
             reply_markup=reply_markup,
             parse_mode="Markdown"
         )
@@ -1014,10 +1014,30 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         
     # PAYMENT HANDLERS
     if data == "buy_premium":
-        txn_id = "TXN" + "".join(random.choices(string.ascii_uppercase + string.digits, k=10))
         checkout_text = (
-            "💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium (១ ថ្ងៃ)**\n\n"
-            f"💵 តម្លៃ៖ **${PREMIUM_PRICE_USD:.2f} USD (ប្រើប្រាស់បាន ២៤ ម៉ោង)**\n"
+            "📊 **សូមជ្រើសរើសកញ្ចប់គម្រោង Premium៖**\n\n"
+            "សូមជ្រើសរើសរយៈពេលគម្រោងដែលលោកអ្នកចង់ទូទាត់ទិញខាងក្រោម៖"
+        )
+        keyboard = [
+            [InlineKeyboardButton(text="📅 ១ ថ្ងៃ ($1.00)", callback_data="buy_pack:1:1.00")],
+            [InlineKeyboardButton(text="📅 ៣ ថ្ងៃ ($2.00)", callback_data="buy_pack:3:2.00")],
+            [InlineKeyboardButton(text="📅 ៧ ថ្ងៃ ($5.00)", callback_data="buy_pack:7:5.00")],
+            [InlineKeyboardButton(text="📅 ១ ខែ ($9.99)", callback_data="buy_pack:30:9.99")],
+            [InlineKeyboardButton(text="🔙 ត្រឡប់ក្រោយ", callback_data="back_to_start")]
+        ]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        await query.message.edit_text(checkout_text, reply_markup=reply_markup, parse_mode="Markdown")
+        return
+
+    elif data.startswith("buy_pack:"):
+        parts = data.split(":")
+        days = int(parts[1])
+        price = float(parts[2])
+        txn_id = "TXN" + "".join(random.choices(string.ascii_uppercase + string.digits, k=10))
+        
+        checkout_text = (
+            f"💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium ({days} ថ្ងៃ)**\n\n"
+            f"💵 តម្លៃ៖ **${price:.2f} USD (ប្រើប្រាស់បាន {days} ថ្ងៃ)**\n"
             f"🆔 លេខប្រតិបត្តិការ (Txn ID)៖ `{txn_id}`\n\n"
             "👇 សូមស្កេនរូបភាព QR ខាងក្រោមដើម្បីបង់ប្រាក់៖\n\n"
             "```\n"
@@ -1031,20 +1051,22 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         )
         keyboard = [
             [
-                InlineKeyboardButton(text="✅ ផ្ទៀងផ្ទាត់ (Verify)", callback_data=f"verify_payment:{txn_id}"),
+                InlineKeyboardButton(text="✅ ផ្ទៀងផ្ទាត់ (Verify)", callback_data=f"verify_payment:{txn_id}:{days}:{price}"),
                 InlineKeyboardButton(text="❌ បោះបង់ (Cancel)", callback_data="cancel_payment")
             ]
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
-        await query.message.reply_text(checkout_text, reply_markup=reply_markup, parse_mode="Markdown")
-        await query.message.delete()
+        await query.message.edit_text(checkout_text, reply_markup=reply_markup, parse_mode="Markdown")
         return
 
     elif data.startswith("verify_payment:"):
-        txn_id = data.split(":")[1]
-        status = await check_payment_and_update(user_id, txn_id, query.message.message_id, context.bot)
+        parts = data.split(":")
+        txn_id = parts[1]
+        days = int(parts[2])
+        price = float(parts[3])
+        status = await check_payment_and_update(user_id, txn_id, query.message.message_id, context.bot, days=days)
         if status == "SUCCESS":
-            await query.answer("🎉 ការទូទាត់ប្រាក់ជោគជ័យ!")
+            await query.answer(f"🎉 ការទូទាត់ប្រាក់ជោគជ័យ! បើកគម្រោង {days} ថ្ងៃ។")
         else:
             await query.answer("⏳ ការទូទាត់កំពុងរង់ចាំ (Pending)... សូមទូទាត់ប្រាក់ រួចរង់ចាំ ២-៣ វិនាទី សាកល្បងចុចម្តងទៀតបាទ។", show_alert=True)
         return
@@ -1054,6 +1076,26 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         await query.message.edit_text(
             text="❌ **ការទូទាត់ប្រាក់ត្រូវបានបោះបង់!**\n\nលោកអ្នកបានចុចបោះបង់ការបង់ប្រាក់នេះ។ ប្រសិនបើចង់បង់ប្រាក់ម្តងទៀត សូមប្រើប្រាស់ Command /start ឡើងវិញបាទ។"
         )
+        return
+
+    elif data == "back_to_start":
+        await query.message.delete()
+        welcome_text = (
+            f"សួស្តី! ខ្ញុំជា Bot សម្រាប់បញ្ចូលសំឡេងខ្មែរ (Dubbing) ទៅក្នុងវីដេអូ។ 🎥🤖\n\n"
+            f"📋 ស្ថានភាពគណនីបច្ចុប្បន្ន៖ {get_premium_status_text(user_id)}\n\n"
+            "**របៀបប្រើប្រាស់៖**\n"
+            "១. ផ្ញើលីងវីដេអូ Kuaishou ឬ ផ្ញើ File វីដេអូ (.mp4) មកកាន់ខ្ញុំ\n"
+            "២. ផ្ញើ File SRT ឬ ចម្លងអត្ថបទ SRT (Paste Text) ផ្ញើមកកាន់ខ្ញុំ\n\n"
+            "⚠️ **ចំណាំសំខាន់៖**\n"
+            "- ប្រព័ន្ធមិនគាំទ្រវីដេអូដែលមានប្រវែងលើសពី **៥ នាទី** ឡើយ។\n"
+            "- ប្រសិនបើក្នុងអត្ថបទ SRT មានទាំងសំឡេងប្រុស និងស្រីលាយគ្នា ប្រព័ន្ធនឹង**ប្តូរសំឡេងដោយស្វ័យប្រវត្តិ (Auto-Switch)** ទៅតាមបន្ទាត់នីមួយៗ។\n"
+            "- ប្រើ `[ប្រុស]` ឬ `ប្រុស:` សម្រាប់សំឡេងប្រុស\n"
+            "- ប្រើ `[ស្រី]` ឬ `ស្រី:` សម្រាប់សំឡេងស្រី\n\n"
+            "នៅពេលទទួលបានឯកសារទាំងពីរនេះ ខ្ញុំនឹងចាប់ផ្តើមដំណើរការ Dubbing ជូនភ្លាមៗ!"
+        )
+        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        await query.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="Markdown")
         return
 
     elif data == "reset_test_status":
@@ -1073,7 +1115,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             "- ប្រើ `[ស្រី]` ឬ `ស្រី:` សម្រាប់សំឡេងស្រី\n\n"
             "នៅពេលទទួលបានឯកសារទាំងពីរនេះ ខ្ញុំនឹងចាប់ផ្តើមដំណើរការ Dubbing ជូនភ្លាមៗ!"
         )
-        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium 1 ថ្ងៃ ($1)", callback_data="buy_premium")]]
+        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await query.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="Markdown")
         return
