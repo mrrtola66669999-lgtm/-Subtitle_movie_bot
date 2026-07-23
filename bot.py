@@ -3,9 +3,10 @@ import re
 import shutil
 import asyncio
 import subprocess
+import urllib.request
 from dotenv import load_dotenv
-from telegram import Update
-from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes
+from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes, CallbackQueryHandler
 import edge_tts
 from pydub import AudioSegment
 from audio_separator.separator import Separator
@@ -41,31 +42,42 @@ def srt_time_to_ms(time_str):
     milliseconds = int(ms_str)
     return (hours * 3600 + minutes * 60 + seconds) * 1000 + milliseconds
 
-def detect_voice_and_clean_text(text):
+def detect_voice_and_clean_text(text, default_voice="female"):
     """
     Detects if the text has [ប្រុស]/ប្រុស: or [ស្រី]/ស្រី: prefix markers (also supports parentheses, english tags, and Khmer colons).
     Returns the selected voice and the cleaned text.
     """
-    voice = "km-KH-SreymomNeural"  # Default voice: Female Sreymom
+    default_voice_name = "km-KH-PharithNeural" if default_voice == "male" else "km-KH-SreymomNeural"
+    voice = default_voice_name
     
     # Brackets and parentheses markers that can appear anywhere in the line
     male_anywhere = [
         r'\[ប្រុស\]', r'\(ប្រុស\)',
+        r'\[សំឡេងប្រុស\]', r'\(សំឡេងប្រុស\)',
         r'\[male\]', r'\(male\)'
     ]
     female_anywhere = [
         r'\[ស្រី\]', r'\(ស្រី\)',
+        r'\[សំឡេងស្រី\]', r'\(សំឡេងស្រី\)',
         r'\[female\]', r'\(female\)'
     ]
     
-    # Colon/Khmer colon markers that typically appear at the start of the line
+    # Colon/Khmer colon or space markers that typically appear at the start of the line
     male_start = [
         r'^ប្រុស\s*[:៖]\s*',
-        r'^male\s*[:៖]\s*'
+        r'^ប្រុស\s+',
+        r'^សំឡេងប្រុស\s*[:៖]\s*',
+        r'^សំឡេងប្រុស\s+',
+        r'^male\s*[:៖]\s*',
+        r'^male\s+'
     ]
     female_start = [
         r'^ស្រី\s*[:៖]\s*',
-        r'^female\s*[:៖]\s*'
+        r'^ស្រី\s+',
+        r'^សំឡេងស្រី\s*[:៖]\s*',
+        r'^សំឡេងស្រី\s+',
+        r'^female\s*[:៖]\s*',
+        r'^female\s+'
     ]
     
     is_male = False
@@ -333,9 +345,10 @@ async def process_dubbing(user_id):
     
     try:
         # 2. Generate voices for each subtitle concurrently
+        default_voice = user_data[user_id].get("default_voice", "female")
         tasks = []
         for i, sub in enumerate(subtitles):
-            voice, clean_text = detect_voice_and_clean_text(sub['text'])
+            voice, clean_text = detect_voice_and_clean_text(sub['text'], default_voice=default_voice)
             clip_path = os.path.join(user_clips_dir, f"clip_{i}.mp3")
             sub['audio_path'] = clip_path
             tasks.append(generate_voice_file(clean_text, voice, clip_path))
@@ -401,8 +414,56 @@ def extract_subtitles_from_video(video_path, srt_path):
         print(f"Subtitles extraction failed: {stderr_str}")
         return False
 
+def scrape_kuaishou_direct_url(url):
+    """Scrapes the Kuaishou webpage to find direct MP4 CDN links."""
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1',
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.5',
+        'Connection': 'keep-alive',
+    }
+    try:
+        req = urllib.request.Request(url, headers=headers)
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            html = resp.read().decode('utf-8', errors='ignore')
+            
+            # Find all potential MP4 URLs
+            all_urls = re.findall(r'(https?://[^\s"\'\\]+?\.mp4[^\s"\'\\]*)', html)
+            
+            direct_mp4s = []
+            for u in all_urls:
+                clean_u = u.replace('\\', '')
+                if 'hls-ts' not in clean_u and '.m3u8' not in clean_u and '.ts' not in clean_u:
+                    if clean_u not in direct_mp4s:
+                        direct_mp4s.append(clean_u)
+            
+            if direct_mp4s:
+                return direct_mp4s[0]
+    except Exception as e:
+        print(f"Failed to scrape direct Kuaishou URL: {e}")
+    return None
+
 def download_kuaishou_video(url, output_path):
-    """Downloads a video from a Kuaishou link using yt-dlp."""
+    """Downloads a video from a Kuaishou link by scraping or using yt-dlp as fallback."""
+    # Step 1: Try scraping direct MP4 URL first
+    print(f"Attempting to scrape direct video link for: {url}")
+    direct_url = scrape_kuaishou_direct_url(url)
+    if direct_url:
+        try:
+            print(f"Scrape successful! Downloading direct MP4: {direct_url[:100]}...")
+            headers = {
+                'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1'
+            }
+            req = urllib.request.Request(direct_url, headers=headers)
+            with urllib.request.urlopen(req, timeout=30) as response, open(output_path, 'wb') as out_file:
+                shutil.copyfileobj(response, out_file)
+            if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+                print("Direct download complete.")
+                return True
+        except Exception as e:
+            print(f"Direct download failed: {e}. Falling back to yt-dlp.")
+            
+    # Step 2: Fallback to yt-dlp
     cmd = [
         "yt-dlp",
         "-o", output_path,
@@ -493,6 +554,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             srt_file = await doc.get_file()
             srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}.srt")
             
+            user_data[user_id]["srt_message_id"] = update.message.message_id
             status_msg = await update.message.reply_text("📥 កំពុងទាញយក File Subtitle SRT...")
             try:
                 await srt_file.download_to_drive(srt_path)
@@ -539,6 +601,19 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             user_data[user_id]["video"] = video_path
             await status_msg.delete()
             
+            # Send the video back to the user immediately so they can save it to Gallery/Photos
+            sending_msg = await update.message.reply_text("📤 កំពុងផ្ញើវីដេអូដើមជូនបង...")
+            try:
+                with open(video_path, 'rb') as video_file:
+                    await update.message.reply_video(
+                        video=video_file,
+                        caption="📥 នេះជាវីដេអូដើមដែលបានទាញយកពី Kuaishou រួចរាល់! បងអាចរក្សាទុកវាចូលក្នុង Gallery/Photos ដើម្បីយកទៅបង្កើត File SRT បាន។",
+                        write_timeout=120
+                    )
+                await sending_msg.delete()
+            except Exception as e:
+                await sending_msg.edit_text(f"❌ មិនអាចផ្ញើវីដេអូត្រឡប់ទៅវិញបានទេ៖ {e}")
+            
             # Try to extract subtitles
             srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
             has_subtitles = extract_subtitles_from_video(video_path, srt_path)
@@ -552,7 +627,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     os.remove(srt_path)
             
             if not user_data[user_id]["srt_text"]:
-                await update.message.reply_text("✅ ទាញយកវីដេអូពី Kuaishou រួចរាល់! សូមផ្ញើ File SRT ឬ អត្ថបទ SRT មកបន្តទៀត។")
+                await update.message.reply_text("✅ ទទួលបានវីដេអូរួចរាល់! សូមផ្ញើ File SRT ឬ អត្ថបទ SRT មកបន្តទៀត ដើម្បីចាប់ផ្តើម Dubbing។")
                 return
         else:
             await status_msg.edit_text("❌ ការទាញយកវីដេអូពី Kuaishou បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")
@@ -561,28 +636,71 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # 4. Direct SRT text copy-paste
     elif update.message.text and "-->" in update.message.text:
         user_data[user_id]["srt_text"] = update.message.text
+        user_data[user_id]["srt_message_id"] = update.message.message_id
         if not user_data[user_id]["video"]:
             await update.message.reply_text("✅ ទទួលបានអត្ថបទ SRT រួចរាល់! សូមផ្ញើ File វីដេអូ (.mp4) មកបន្តទៀត។")
             return
 
-    # If both files/data are present, start dubbing process
+    # If both files/data are present, ask for default voice preference
     if user_data[user_id]["video"] and user_data[user_id]["srt_text"]:
-        status_msg = await update.message.reply_text("⏳ កំពុងដំណើរការ Dubbing... សូមរង់ចាំមួយភ្នែត!")
+        keyboard = [
+            [
+                InlineKeyboardButton("👨 សំឡេងប្រុស (Pharith)", callback_data="voice_pref:male"),
+                InlineKeyboardButton("👩 សំឡេងស្រី (Sreymom)", callback_data="voice_pref:female")
+            ]
+        ]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        await update.message.reply_text(
+            "🎭 សូមជ្រើសរើសប្រភេទសំឡេងនិយាយចម្បងសម្រាប់វីដេអូនេះ៖\n*(ចំណាំ៖ ប្រសិនបើក្នុងអត្ថបទ SRT មានចំណាំ tag ប្រុស ឬ ស្រី វានឹងប្តូរតាម tag នោះស្វ័យប្រវត្តិ)*",
+            reply_markup=reply_markup,
+            parse_mode="Markdown"
+        )
+
+async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Handles voice selection callback query."""
+    query = update.callback_query
+    await query.answer()
+    
+    user_id = query.from_user.id
+    data = query.data
+    
+    if user_id not in user_data:
+        user_data[user_id] = {"video": None, "srt_text": None}
+        
+    if data.startswith("voice_pref:"):
+        pref = data.split(":")[1]  # "male" or "female"
+        user_data[user_id]["default_voice"] = pref
+        
+        # Check if we have the files
+        if not user_data[user_id]["video"] or not user_data[user_id]["srt_text"]:
+            await query.edit_message_text("❌ មិនអាចដំណើរការបានទេ ដោយសារបាត់ឯកសារវីដេអូ ឬ SRT។ សូមផ្ញើឯកសារម្តងទៀត។")
+            return
+            
+        voice_label = "👨 សំឡេងប្រុស (Pharith)" if pref == "male" else "👩 សំឡេងស្រី (Sreymom)"
+        await query.edit_message_text(f"✅ បានជ្រើសរើស៖ {voice_label}\n⏳ កំពុងដំណើរការ Dubbing... សូមរង់ចាំមួយភ្នែត!")
         
         try:
             output_video = await process_dubbing(user_id)
             if output_video and os.path.exists(output_video):
-                await status_msg.edit_text("📤 ដំណើរការរួចរាល់! កំពុងផ្ញើវីដេអូចុងក្រោយត្រឡប់ទៅកាន់អ្នក...")
+                await query.message.reply_text("📤 ដំណើរការរួចរាល់! កំពុងផ្ញើវីដេអូចុងក្រោយត្រឡប់ទៅកាន់អ្នក...")
                 with open(output_video, 'rb') as video_file:
-                    await update.message.reply_video(
+                    await query.message.reply_video(
                         video=video_file, 
-                        caption="🎥 វីដេអូដែលបានបញ្ចូលសំឡេងខ្មែររួចរាល់ជាស្ថាពរ! @Subtitle_movie_bot"
+                        caption="🎥 វីដេអូដែលបានបញ្ចូលសំឡេងខ្មែររួចរាល់ជាស្ថាពរ! @Subtitle_movie_bot",
+                        write_timeout=120
                     )
-                await status_msg.delete()
+                
+                # Delete user's SRT message from Telegram to clean up chat history
+                srt_msg_id = user_data[user_id].get("srt_message_id")
+                if srt_msg_id:
+                    try:
+                        await context.bot.delete_message(chat_id=query.message.chat_id, message_id=srt_msg_id)
+                    except Exception as e:
+                        print(f"Error deleting user SRT message: {e}")
             else:
-                await status_msg.edit_text("❌ មានបញ្ហាក្នុងការបង្កើតវីដេអូ!")
+                await query.message.reply_text("❌ មានបញ្ហាក្នុងការបង្កើតវីដេអូ!")
         except Exception as e:
-            await status_msg.edit_text(f"❌ Error: {str(e)}")
+            await query.message.reply_text(f"❌ Error: {str(e)}")
         finally:
             cleanup_user_files(user_id)
 
@@ -596,6 +714,7 @@ def main():
     
     # Handlers
     application.add_handler(CommandHandler("start", start))
+    application.add_handler(CallbackQueryHandler(voice_selection_callback))
     application.add_handler(MessageHandler(filters.ALL, handle_message))
     
     application.run_polling()
