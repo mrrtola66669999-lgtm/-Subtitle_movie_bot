@@ -358,6 +358,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "២. ផ្ញើ File SRT ឬ ចម្លងអត្ថបទ SRT (Paste Text) ផ្ញើមកកាន់ខ្ញុំ\n\n"
         "⚠️ **ចំណាំសំខាន់៖**\n"
         "- ប្រព័ន្ធមិនគាំទ្រវីដេអូដែលមានប្រវែងលើសពី **៥ នាទី** ឡើយ។\n"
+        "- ប្រសិនបើក្នុងអត្ថបទ SRT មានទាំងសំឡេងប្រុស និងស្រីលាយគ្នា ប្រព័ន្ធនឹង**ប្តូរសំឡេងដោយស្វ័យប្រវត្តិ (Auto-Switch)** ទៅតាមបន្ទាត់នីមួយៗ។\n"
         "- ប្រើ `[ប្រុស]` ឬ `ប្រុស:` សម្រាប់សំឡេងប្រុស\n"
         "- ប្រើ `[ស្រី]` ឬ `ស្រី:` សម្រាប់សំឡេងស្រី\n\n"
         "នៅពេលទទួលបានឯកសារទាំងពីរនេះ ខ្ញុំនឹងចាប់ផ្តើមដំណើរការ Dubbing ជូនភ្លាមៗ!"
@@ -733,8 +734,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await update.message.reply_text(
-            "🎭 សូមជ្រើសរើសប្រភេទសំឡេងនិយាយសម្រាប់វីដេអូនេះ៖",
-            reply_markup=reply_markup
+            "🎭 សូមជ្រើសរើសប្រភេទសំឡេងនិយាយចម្បងសម្រាប់វីដេអូនេះ៖\n\n"
+            "💡 **ចំណាំ**៖ ប្រសិនបើនៅក្នុងអត្ថបទ SRT មានដាក់ Tag ចំណាំ `[ប្រុស]` និង `[ស្រី]` នោះប្រព័ន្ធនឹង**ប្តូរសំឡេងដោយស្វ័យប្រវត្តិតែម្តង (Auto-Switch)**!",
+            reply_markup=reply_markup,
+            parse_mode="Markdown"
         )
 
 async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
