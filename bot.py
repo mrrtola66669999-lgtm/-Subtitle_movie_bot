@@ -376,7 +376,7 @@ def crc16_ccitt(data: str) -> str:
 def generate_khqr_string(account_id: str, name: str, city: str, amount: float, txn_id: str) -> str:
     """Generates a standard EMVCo compliant NBC KHQR payload string for P2P/Individual accounts."""
     payload = "000201"  # Payload Format Indicator
-    payload += "010212" # Point of Initiation Method (Dynamic)
+    payload += "010211" # Point of Initiation Method (Static for P2P/Individual transfers)
     
     # Tag 29: Merchant Account Info (P2P/Individual account layout)
     sub_00 = f"00{len(account_id):02d}{account_id}"
