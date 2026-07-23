@@ -374,35 +374,31 @@ def crc16_ccitt(data: str) -> str:
     return f"{crc:04X}"
 
 def generate_khqr_string(account_id: str, name: str, city: str, amount: float, txn_id: str) -> str:
-    """Generates a standard EMVCo compliant NBC KHQR payload string."""
+    """Generates a standard EMVCo compliant NBC KHQR payload string for P2P/Individual accounts."""
     payload = "000201"  # Payload Format Indicator
     payload += "010212" # Point of Initiation Method (Dynamic)
     
-    # Tag 29: Merchant Account Info (NBC Bakong)
-    guid = "kh.gov.nbc.bakong"
-    sub_00 = f"00{len(guid):02d}{guid}"
-    sub_01 = f"01{len(account_id):02d}{account_id}"
-    sub_02 = f"02{len(name):02d}{name}"
-    tag_29_val = sub_00 + sub_01 + sub_02
-    payload += f"29{len(tag_29_val):02d}{tag_29_val}"
+    # Tag 29: Merchant Account Info (P2P/Individual account layout)
+    sub_00 = f"00{len(account_id):02d}{account_id}"
+    payload += f"29{len(sub_00):02d}{sub_00}"
     
     payload += "52045999"  # Merchant Category Code
     payload += "5303840"   # Currency: USD (840)
     
-    # Tag 54: Transaction Amount
-    amount_str = f"{amount:.2f}"
+    # Tag 54: Transaction Amount (Dynamic float/int formatting)
+    if amount == int(amount):
+        amount_str = str(int(amount))
+    else:
+        amount_str = f"{amount:.2f}"
     payload += f"54{len(amount_str):02d}{amount_str}"
     
     payload += "5802KH"    # Country Code: KH
-    payload += f"59{len(name):02d}{name}"  # Merchant Name
+    payload += f"59{len(name):02d}{name}"  # Merchant/Account Name
     payload += f"60{len(city):02d}{city}"  # Merchant City
     
-    # Tag 62: Additional Data (Bill Number & Memo)
-    memo = f"Premium {txn_id}"
+    # Tag 62: Additional Data (Bill Number / Transaction ID)
     sub_01_bill = f"01{len(txn_id):02d}{txn_id}"
-    sub_05_memo = f"05{len(memo):02d}{memo}"
-    tag_62_val = sub_01_bill + sub_05_memo
-    payload += f"62{len(tag_62_val):02d}{tag_62_val}"
+    payload += f"62{len(sub_01_bill):02d}{sub_01_bill}"
     
     payload += "6304" # CRC tag prefix
     return payload + crc16_ccitt(payload)
