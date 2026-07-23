@@ -188,9 +188,12 @@ def get_video_duration(video_path):
 def separate_vocals_and_music(audio_path, output_dir):
     """Separates vocal and instrumental (background music) from an audio file using audio-separator."""
     # Use default model cache folder or C:\Users\...\AppData\Local\Temp on Windows
-    separator = Separator(output_dir=output_dir)
-    # Load UVR-MDX-NET-Inst_HQ_3 ONNX model (highly accurate vocal remover)
-    separator.load_model('UVR-MDX-NET-Inst_HQ_3.onnx')
+    separator = Separator(
+        output_dir=output_dir,
+        mdx_params={'hop_length': 1024, 'segment_size': 256, 'overlap': 0.02, 'batch_size': 1, 'enable_denoise': False}
+    )
+    # Load UVR-MDX-NET-Inst_3 ONNX model (lighter and much faster on CPU than Inst_HQ_3)
+    separator.load_model('UVR-MDX-NET-Inst_3.onnx')
     
     output_files = separator.separate(audio_path)
     print(f"Separated files: {output_files}")
