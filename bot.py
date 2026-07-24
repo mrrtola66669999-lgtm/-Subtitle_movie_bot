@@ -380,7 +380,7 @@ def generate_khqr_string(account_id: str, name: str, city: str, amount: float, t
     amount_khr = int(amount * 4000)
     
     payload = "000201"  # Payload Format Indicator
-    payload += "010211" # Point of Initiation Method (Static for P2P)
+    payload += "010212" # Point of Initiation Method (Dynamic)
     
     # Tag 15: Bakong internal mapping (extracted from user's original QR code)
     payload += "15311974011600520446BONG10002312081"
