@@ -382,7 +382,7 @@ def generate_khqr_string(account_id: str, name: str, city: str, amount: float, t
     payload += "010211" # Point of Initiation Method (Static for P2P)
     
     # Tag 15: Bakong internal mapping (extracted from user's original QR code)
-    payload += "15311974011600520446BONG1000231208"
+    payload += "15311974011600520446BONG10002312081"
     
     # Tag 29: Merchant Account Info (P2P/Individual account layout)
     sub_00 = f"00{len(account_id):02d}{account_id}"
