@@ -5,3 +5,5 @@ audio-separator
 onnxruntime
 yt-dlp
 python-dotenv
+fastapi
+uvicorn

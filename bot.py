@@ -1292,26 +1292,72 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         finally:
             cleanup_user_files(user_id)
 
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import uvicorn
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 import threading
 
-class HealthCheckHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.send_header("Content-type", "text/plain")
-        self.end_headers()
-        self.wfile.write(b"Bot is running!")
+app = FastAPI()
+global_application = None
 
-    def log_message(self, format, *args):
-        pass
+@app.get("/")
+def read_root():
+    return "Bot is running!"
+
+@app.post("/webhook/payment")
+async def payment_webhook(request: Request):
+    try:
+        data = await request.json()
+        print("Received payment webhook data:", data)
+        
+        status = data.get("status")
+        if status == "success":
+            user_id = data.get("user_id") or data.get("userId") or data.get("telegram_id")
+            amount = data.get("amount")
+            
+            if user_id:
+                user_id = int(user_id)
+                # Calculate premium duration based on payment amount:
+                # $1 = 1 day, $5 = 7 days, etc.
+                amount_val = float(amount) if amount else 0.0
+                if amount_val >= 9.99:
+                    days = 30
+                elif amount_val >= 5.0:
+                    days = 7
+                elif amount_val >= 2.0:
+                    days = 3
+                elif amount_val >= 1.0:
+                    days = 1
+                else:
+                    days = max(1, int(amount_val))
+                
+                # Activate/Extend user premium in database
+                activate_user_premium(user_id, days)
+                
+                # Notify the user on Telegram
+                if global_application:
+                    message_text = (
+                        "🎉 ពិនិត្យឃើញការទូទាត់ជោគជ័យ!\n"
+                        "ប្រព័ន្ធបានបើកសិទ្ធិ Premium ជូនលោកអ្នកដោយស្វ័យប្រវត្តហើយ។ "
+                        "សូមរីករាយប្រើប្រាស់មុខងារ Dubbing វីដេអូ!"
+                    )
+                    await global_application.bot.send_message(chat_id=user_id, text=message_text)
+                    print(f"Sent payment success message to User: {user_id}")
+                
+                return JSONResponse(status_code=200, content={"success": True, "message": "Premium subscription activated"})
+        
+        return JSONResponse(status_code=200, content={"success": False, "message": "Ignored or status not success"})
+    except Exception as e:
+        print("Webhook error:", e)
+        return JSONResponse(status_code=500, content={"success": False, "message": str(e)})
 
 def run_health_check_server():
     port = int(os.environ.get("PORT", 8080))
-    server = HTTPServer(("0.0.0.0", port), HealthCheckHandler)
-    print(f"Starting health check server on port {port}...")
-    server.serve_forever()
+    print(f"Starting webhook and health check server on port {port}...")
+    uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
 
 def main():
+    global global_application
     if not BOT_TOKEN or BOT_TOKEN == "YOUR_TELEGRAM_BOT_TOKEN_HERE":
         print("Error: Please specify a valid TELEGRAM_BOT_TOKEN in your .env file.")
         return
@@ -1319,12 +1365,14 @@ def main():
     # Initialize SQLite Database
     init_db()
     print("Database initialized successfully.")
-        
-    # Start health check server for Render Web Service compatibility
-    threading.Thread(target=run_health_check_server, daemon=True).start()
-        
+    
+    # Initialize Application
     print("Starting Telegram Movie Subtitle Dubbing Bot...")
     application = Application.builder().token(BOT_TOKEN).build()
+    global_application = application
+    
+    # Start health check server for Render Web Service compatibility
+    threading.Thread(target=run_health_check_server, daemon=True).start()
     
     # Handlers
     application.add_handler(CommandHandler("start", start))
