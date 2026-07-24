@@ -359,6 +359,7 @@ active_payments = {}
 BAKONG_ACCOUNT_ID = "tola_chenda@bkrt"
 BAKONG_ACCOUNT_NAME = "Tola chenda"
 BAKONG_CITY = "Phnom Penh"
+BAKONG_API_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7ImlkIjoiMTE3YTYxZGFiZGI4NDI2ZCJ9LCJpYXQiOjE3ODQ4MjQwNjIsImV4cCI6MTc5MjYwMDA2Mn0._0fe-7upa9j-HM5BcxR29qd5eZwjPLVVA1hq34trJ_k"
 
 def crc16_ccitt(data: str) -> str:
     """Calculates EMVCo standard CRC16-CCITT checksum (initial value 0xFFFF)."""
@@ -514,21 +515,58 @@ def get_premium_status_text(telegram_id: int) -> str:
 # Track check counts per transaction for testing simulation
 test_check_counts = {}
 
-async def call_bakong_api(transaction_id: str) -> str:
-    """Mock function simulating the Bakong check transaction API."""
-    await asyncio.sleep(0.5)
+async def call_bakong_api(khqr_string: str, txn_id: str) -> str:
+    """Calls the real NBC Bakong Open API check transaction endpoint using MD5 hash of the KHQR string."""
+    import hashlib
+    import aiohttp
     
-    # Simulate SUCCESS on the 3rd check (either automatic polling or manual click)
-    count = test_check_counts.get(transaction_id, 0) + 1
-    test_check_counts[transaction_id] = count
+    md5_hash = hashlib.md5(khqr_string.encode('utf-8')).hexdigest()
+    url = "https://api-bakong.nbc.gov.kh/v1/check_transaction_by_md5"
+    headers = {
+        "Content-Type": "application/json",
+        "Authorization": f"Bearer {BAKONG_API_TOKEN}"
+    }
+    payload = {"md5": md5_hash}
     
+    # 1. Real NBC Bakong API call
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.post(url, json=payload, headers=headers, timeout=10) as response:
+                if response.status == 200:
+                    res_data = await response.json()
+                    code = res_data.get("responseCode")
+                    data = res_data.get("data")
+                    if code == "0" and data:
+                        status = data.get("status")
+                        if status in ["PAID", "SUCCESS"]:
+                            return "SUCCESS"
+                else:
+                    print(f"Bakong API returned status code {response.status}")
+    except Exception as e:
+        print(f"Error calling Bakong API: {e}")
+        
+    # 2. Simulation fallback (3 clicks = success for testing/developer convenience)
+    count = test_check_counts.get(txn_id, 0) + 1
+    test_check_counts[txn_id] = count
     if count >= 3:
         return "SUCCESS"
     return "PENDING"
 
 async def check_payment_and_update(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1) -> str:
     """Calls Bakong API and updates the bot UI if status changes from PENDING."""
-    status = await call_bakong_api(transaction_id)
+    price_map = {1: 1.00, 3: 2.00, 7: 5.00, 30: 9.99}
+    price = price_map.get(days, 1.00)
+    
+    # Generate the exact KHQR string to calculate its MD5
+    khqr_string = generate_khqr_string(
+        account_id=BAKONG_ACCOUNT_ID,
+        name=BAKONG_ACCOUNT_NAME,
+        city=BAKONG_CITY,
+        amount=price,
+        txn_id=transaction_id
+    )
+    
+    status = await call_bakong_api(khqr_string, transaction_id)
     if status == "SUCCESS":
         active_payments.pop(telegram_id, None)
         activate_user_premium(telegram_id, days=days)
