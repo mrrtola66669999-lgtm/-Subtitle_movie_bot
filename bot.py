@@ -351,7 +351,7 @@ def merge_video_audio(video_path, audio_path, output_path):
         return False
 
 # Database and Payment configurations
-DB_FILE = "users_premium.db"
+DB_FILE = "/data/users_premium.db" if os.path.exists("/data") else "users_premium.db"
 PREMIUM_PRICE_USD = 1.0
 active_payments = {}
 
