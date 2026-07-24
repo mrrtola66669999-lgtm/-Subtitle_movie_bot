@@ -530,6 +530,7 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
     """Calls Bakong API and updates the bot UI if status changes from PENDING."""
     status = await call_bakong_api(transaction_id)
     if status == "SUCCESS":
+        active_payments.pop(telegram_id, None)
         activate_user_premium(telegram_id, days=days)
         try:
             await bot.delete_message(chat_id=telegram_id, message_id=message_id)
@@ -544,6 +545,7 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
         except Exception as e:
             print(f"Failed to send success message: {e}")
     elif status in ["FAILED", "EXPIRED"]:
+        active_payments.pop(telegram_id, None)
         try:
             await bot.delete_message(chat_id=telegram_id, message_id=message_id)
         except Exception as e:
@@ -1121,13 +1123,40 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         
         # Delete selection text message and send photo with checkout details
         await query.message.delete()
-        await context.bot.send_photo(
+        checkout_msg = await context.bot.send_photo(
             chat_id=user_id,
             photo=qr_image_url,
             caption=checkout_text,
             reply_markup=reply_markup,
             parse_mode="Markdown"
         )
+        
+        # Save checkout metadata in active payments
+        active_payments[user_id] = {
+            "txn_id": txn_id,
+            "message_id": checkout_msg.message_id,
+            "days": days
+        }
+        
+        # Spawn asyncio task to auto-delete after 5 minutes (300 seconds)
+        async def auto_delete_qr():
+            await asyncio.sleep(300)
+            if active_payments.get(user_id) and active_payments[user_id]["txn_id"] == txn_id:
+                active_payments.pop(user_id, None)
+                try:
+                    await context.bot.delete_message(chat_id=user_id, message_id=checkout_msg.message_id)
+                except Exception as e:
+                    print(f"Auto-delete failed to delete QR photo: {e}")
+                try:
+                    await context.bot.send_message(
+                        chat_id=user_id,
+                        text="⏳ **ការទូទាត់ប្រាក់បានហួសកំណត់ (Expired)!**\n\nរយៈពេល ៥ នាទីសម្រាប់ការបង់ប្រាក់បានបញ្ចប់។ ប្រសិនបើចង់ទិញគម្រោង Premium ម្តងទៀត សូមប្រើប្រាស់ Command /start ឡើងវិញបាទ។",
+                        parse_mode="Markdown"
+                    )
+                except Exception as e:
+                    print(f"Auto-delete failed to send expired notice: {e}")
+                    
+        asyncio.create_task(auto_delete_qr())
         return
 
     elif data.startswith("verify_payment:"):
