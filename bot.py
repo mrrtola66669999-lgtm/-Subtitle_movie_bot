@@ -379,7 +379,7 @@ def generate_khqr_string(account_id: str, name: str, city: str, amount: float, t
     return "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
 
 def init_db():
-    """Initializes the database and creates the users table."""
+    """Initializes the database and creates the users and pending_payments tables."""
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
     cursor.execute("""
@@ -389,12 +389,52 @@ def init_db():
             premium_until INTEGER DEFAULT 0
         )
     """)
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS pending_payments (
+            md5 TEXT PRIMARY KEY,
+            telegram_id INTEGER,
+            message_id INTEGER,
+            days INTEGER,
+            created_at INTEGER
+        )
+    """)
     # Migration: Add premium_until column if it doesn't exist
     try:
         cursor.execute("ALTER TABLE users ADD COLUMN premium_until INTEGER DEFAULT 0")
         conn.commit()
     except sqlite3.OperationalError:
         pass  # Column already exists
+    conn.close()
+
+def add_pending_payment(md5: str, telegram_id: int, message_id: int, days: int):
+    """Stores a pending payment mapping of md5 -> telegram_id, message_id, days."""
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute(
+        "INSERT OR REPLACE INTO pending_payments (md5, telegram_id, message_id, days, created_at) VALUES (?, ?, ?, ?, ?)",
+        (md5, telegram_id, message_id, days, int(time.time()))
+    )
+    conn.commit()
+    conn.close()
+
+def get_pending_payment(md5: str):
+    """Retrieves a pending payment by md5."""
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM pending_payments WHERE md5 = ?", (md5,))
+    row = cursor.fetchone()
+    conn.close()
+    if row:
+        return dict(row)
+    return None
+
+def delete_pending_payment(md5: str):
+    """Deletes a pending payment from the database."""
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM pending_payments WHERE md5 = ?", (md5,))
+    conn.commit()
     conn.close()
 
 def get_user(telegram_id: int):
@@ -525,21 +565,42 @@ async def call_bakong_api(khqr_string: str, txn_id: str) -> str:
     return "PENDING"
 
 async def check_payment_and_update(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1) -> str:
-    """Calls Bakong API and updates the bot UI if status changes from PENDING."""
-    price_map = {1: 1.00, 3: 2.00, 7: 5.00, 30: 9.99}
-    price = price_map.get(days, 1.00)
+    """Calls API and updates the bot UI if status changes from PENDING."""
+    is_md5 = len(transaction_id) == 32
+    status = "PENDING"
     
-    # Generate the exact KHQR string to calculate its MD5
-    khqr_string = generate_khqr_string(
-        account_id=BAKONG_ACCOUNT_ID,
-        name=BAKONG_ACCOUNT_NAME,
-        city=BAKONG_CITY,
-        amount=price,
-        txn_id=transaction_id
-    )
-    
-    status = await call_bakong_api(khqr_string, transaction_id)
+    if is_md5:
+        # Check via payment-system.dev check_md5 API
+        api_url = f"https://www.payment-system.dev/api/v1/?type=check_md5&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&md5={transaction_id}"
+        try:
+            import aiohttp
+            async with aiohttp.ClientSession() as session:
+                async with session.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10) as response:
+                    if response.status == 200:
+                        res_json = await response.json()
+                        api_status = res_json.get("status")
+                        if api_status in ["success", "paid", "SUCCESS", "PAID"]:
+                            status = "SUCCESS"
+                        elif api_status in ["failed", "expired", "FAILED", "EXPIRED"]:
+                            status = "FAILED"
+        except Exception as e:
+            print(f"Error checking payment via API: {e}")
+    else:
+        # Fallback to Bakong check by generating original khqr string
+        price_map = {1: 1.00, 3: 2.00, 7: 5.00, 30: 9.99}
+        price = price_map.get(days, 1.00)
+        khqr_string = generate_khqr_string(
+            account_id=BAKONG_ACCOUNT_ID,
+            name=BAKONG_ACCOUNT_NAME,
+            city=BAKONG_CITY,
+            amount=price,
+            txn_id=transaction_id
+        )
+        status = await call_bakong_api(khqr_string, transaction_id)
+        
     if status == "SUCCESS":
+        if is_md5:
+            delete_pending_payment(transaction_id)
         active_payments.pop(telegram_id, None)
         activate_user_premium(telegram_id, days=days)
         try:
@@ -555,6 +616,8 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
         except Exception as e:
             print(f"Failed to send success message: {e}")
     elif status in ["FAILED", "EXPIRED"]:
+        if is_md5:
+            delete_pending_payment(transaction_id)
         active_payments.pop(telegram_id, None)
         try:
             await bot.delete_message(chat_id=telegram_id, message_id=message_id)
@@ -568,6 +631,7 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
             )
         except Exception as e:
             print(f"Failed to send failure message: {e}")
+            
     return status
 
 async def payment_polling_task(telegram_id: int, transaction_id: str, message_id: int, bot):
@@ -1103,19 +1167,30 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         parts = data.split(":")
         days = int(parts[1])
         price = float(parts[2])
-        txn_id = "TXN" + "".join(random.choices(string.ascii_uppercase + string.digits, k=10))
         
-        # 1. Generate real NBC KHQR Payload
-        khqr_payload = generate_khqr_string(
-            account_id=BAKONG_ACCOUNT_ID,
-            name=BAKONG_ACCOUNT_NAME,
-            city=BAKONG_CITY,
-            amount=price,
-            txn_id=txn_id
-        )
+        # 1. Generate dynamic QR using Payment System API
+        api_url = f"https://www.payment-system.dev/api/v1/?type=generate_qr&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&amount={price:.2f}"
+        qr_image_url = None
+        txn_id = None
         
-        # 2. Get QR Server URL
-        qr_image_url = f"https://api.qrserver.com/v1/create-qr-code/?size=350x350&data={urllib.parse.quote(khqr_payload)}"
+        try:
+            import aiohttp
+            async with aiohttp.ClientSession() as session:
+                async with session.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10) as response:
+                    if response.status == 201:
+                        res_json = await response.json()
+                        if res_json.get("status") == "success" and res_json.get("data"):
+                            qr_data = res_json["data"][0]
+                            qr_image_url = qr_data.get("link_qr_code")
+                            txn_id = qr_data.get("md5") # We use md5 as the txn_id
+        except Exception as e:
+            print(f"Failed to generate dynamic QR from payment system API: {e}")
+            
+        # Fallback to static QR if API fails
+        if not qr_image_url or not txn_id:
+            txn_id = "TXN" + "".join(random.choices(string.ascii_uppercase + string.digits, k=10))
+            khqr_payload = "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
+            qr_image_url = f"https://api.qrserver.com/v1/create-qr-code/?size=350x350&data={urllib.parse.quote(khqr_payload)}"
         
         checkout_text = (
             f"💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium ({days} ថ្ងៃ)**\n\n"
@@ -1148,11 +1223,17 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             "days": days
         }
         
+        # Store in SQLite database pending_payments if it is dynamic (txn_id is MD5)
+        if len(txn_id) == 32:
+            add_pending_payment(txn_id, user_id, checkout_msg.message_id, days)
+        
         # Spawn asyncio task to auto-delete after 5 minutes (300 seconds)
         async def auto_delete_qr():
             await asyncio.sleep(300)
             if active_payments.get(user_id) and active_payments[user_id]["txn_id"] == txn_id:
                 active_payments.pop(user_id, None)
+                if len(txn_id) == 32:
+                    delete_pending_payment(txn_id)
                 try:
                     await context.bot.delete_message(chat_id=user_id, message_id=checkout_msg.message_id)
                 except Exception as e:
@@ -1313,34 +1394,49 @@ async def payment_webhook(request: Request):
         
         status = data.get("status")
         if status and str(status).lower() == "success":
+            md5 = data.get("md5")
             amount = data.get("amount")
             
-            # Extract User ID from direct keys or remarks/comments
             user_id = None
-            # 1. Check direct keys first
-            for key in ["user_id", "userId", "telegram_id", "client_id"]:
-                if data.get(key):
-                    try:
-                        user_id = int(data.get(key))
-                        break
-                    except ValueError:
-                        pass
+            days = None
+            message_id = None
             
-            # 2. Extract from remark/description/comment if direct keys not found
+            # 1. Try to find the user via md5 in pending_payments
+            if md5:
+                pending = get_pending_payment(md5)
+                if pending:
+                    user_id = pending.get("telegram_id")
+                    days = pending.get("days")
+                    message_id = pending.get("message_id")
+                    # Delete from database so it doesn't process twice
+                    delete_pending_payment(md5)
+            
+            # 2. Fallback to extracting from direct keys or remarks
             if not user_id:
-                for key in ["remark", "description", "comment", "msg", "memo"]:
-                    val = data.get(key)
-                    if val:
-                        val_str = str(val).strip()
-                        # If the entire field is a numeric sequence of standard Telegram ID length (8-11 digits)
-                        if val_str.isdigit() and 8 <= len(val_str) <= 12:
-                            user_id = int(val_str)
+                # 1. Check direct keys first
+                for key in ["user_id", "userId", "telegram_id", "client_id"]:
+                    if data.get(key):
+                        try:
+                            user_id = int(data.get(key))
                             break
-                        # Otherwise, try to search for an 8-11 digit numeric boundary inside the text
-                        match = re.search(r'\b\d{8,12}\b', val_str)
-                        if match:
-                            user_id = int(match.group(0))
-                            break
+                        except ValueError:
+                            pass
+                
+                # 2. Extract from remark/description/comment if direct keys not found
+                if not user_id:
+                    for key in ["remark", "description", "comment", "msg", "memo"]:
+                        val = data.get(key)
+                        if val:
+                            val_str = str(val).strip()
+                            # If the entire field is a numeric sequence of standard Telegram ID length (8-11 digits)
+                            if val_str.isdigit() and 8 <= len(val_str) <= 12:
+                                user_id = int(val_str)
+                                break
+                            # Otherwise, try to search for an 8-11 digit numeric boundary inside the text
+                            match = re.search(r'\b\d{8,12}\b', val_str)
+                            if match:
+                                user_id = int(match.group(0))
+                                break
             
             if user_id:
                 # Clean amount (extract float, ignore currency symbols like USD)
@@ -1352,21 +1448,29 @@ async def payment_webhook(request: Request):
                     except ValueError:
                         pass
                 
-                # Calculate premium duration based on payment amount:
-                # $1 = 1 day, $5 = 7 days, $9.99 = 30 days, etc.
-                if amount_val >= 9.99:
-                    days = 30
-                elif amount_val >= 5.0:
-                    days = 7
-                elif amount_val >= 2.0:
-                    days = 3
-                elif amount_val >= 1.0:
-                    days = 1
-                else:
-                    days = max(1, int(amount_val))
+                # If days wasn't retrieved from pending payments, calculate based on amount
+                if not days:
+                    if amount_val >= 9.99:
+                        days = 30
+                    elif amount_val >= 5.0:
+                        days = 7
+                    elif amount_val >= 2.0:
+                        days = 3
+                    elif amount_val >= 1.0:
+                        days = 1
+                    else:
+                        days = max(1, int(amount_val))
                 
                 # Activate/Extend user premium in database
                 activate_user_premium(user_id, days)
+                
+                # Automatically delete the QR code message if message_id is known
+                if message_id and global_application:
+                    try:
+                        await global_application.bot.delete_message(chat_id=user_id, message_id=message_id)
+                        print(f"Deleted QR code message {message_id} for user {user_id}")
+                    except Exception as e:
+                        print(f"Failed to delete QR code message: {e}")
                 
                 # Notify the user on Telegram
                 if global_application:
