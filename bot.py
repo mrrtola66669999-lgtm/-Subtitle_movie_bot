@@ -374,7 +374,10 @@ def crc16_ccitt(data: str) -> str:
     return f"{crc:04X}"
 
 def generate_khqr_string(account_id: str, name: str, city: str, amount: float, txn_id: str) -> str:
-    """Generates a standard EMVCo compliant NBC KHQR payload string using the decoded working P2P structure in USD."""
+    """Generates a standard EMVCo compliant NBC KHQR payload string using the decoded working P2P KHR structure."""
+    # Convert USD to KHR (1 USD = 4000 KHR)
+    amount_khr = int(amount * 4000)
+    
     payload = "000201"  # Payload Format Indicator
     payload += "010211" # Point of Initiation Method (Static for P2P)
     
@@ -385,14 +388,14 @@ def generate_khqr_string(account_id: str, name: str, city: str, amount: float, t
     sub_00 = f"00{len(account_id):02d}{account_id}"
     payload += f"29{len(sub_00):02d}{sub_00}"
     
-    # Tag 53: Currency (840 for USD)
-    payload += "5303840"
+    # Tag 52: Merchant Category Code (General MCC required by some bank checkers)
+    payload += "52045999"
     
-    # Tag 54: Transaction Amount in USD
-    if amount == int(amount):
-        amount_str = str(int(amount))
-    else:
-        amount_str = f"{amount:.2f}"
+    # Tag 53: Currency (116 for KHR - Cambodian Riel)
+    payload += "5303116"
+    
+    # Tag 54: Transaction Amount in KHR
+    amount_str = str(amount_khr)
     payload += f"54{len(amount_str):02d}{amount_str}"
     
     payload += "5802KH"    # Country Code: KH
