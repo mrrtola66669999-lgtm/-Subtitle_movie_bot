@@ -1306,20 +1306,54 @@ def read_root():
 
 @app.post("/webhook/payment")
 async def payment_webhook(request: Request):
+    import re
     try:
         data = await request.json()
         print("Received payment webhook data:", data)
         
         status = data.get("status")
-        if status == "success":
-            user_id = data.get("user_id") or data.get("userId") or data.get("telegram_id")
+        if status and str(status).lower() == "success":
             amount = data.get("amount")
             
+            # Extract User ID from direct keys or remarks/comments
+            user_id = None
+            # 1. Check direct keys first
+            for key in ["user_id", "userId", "telegram_id", "client_id"]:
+                if data.get(key):
+                    try:
+                        user_id = int(data.get(key))
+                        break
+                    except ValueError:
+                        pass
+            
+            # 2. Extract from remark/description/comment if direct keys not found
+            if not user_id:
+                for key in ["remark", "description", "comment", "msg", "memo"]:
+                    val = data.get(key)
+                    if val:
+                        val_str = str(val).strip()
+                        # If the entire field is a numeric sequence of standard Telegram ID length (8-11 digits)
+                        if val_str.isdigit() and 8 <= len(val_str) <= 12:
+                            user_id = int(val_str)
+                            break
+                        # Otherwise, try to search for an 8-11 digit numeric boundary inside the text
+                        match = re.search(r'\b\d{8,12}\b', val_str)
+                        if match:
+                            user_id = int(match.group(0))
+                            break
+            
             if user_id:
-                user_id = int(user_id)
+                # Clean amount (extract float, ignore currency symbols like USD)
+                amount_val = 0.0
+                if amount:
+                    try:
+                        clean_amount = re.sub(r'[^\d.]', '', str(amount))
+                        amount_val = float(clean_amount)
+                    except ValueError:
+                        pass
+                
                 # Calculate premium duration based on payment amount:
-                # $1 = 1 day, $5 = 7 days, etc.
-                amount_val = float(amount) if amount else 0.0
+                # $1 = 1 day, $5 = 7 days, $9.99 = 30 days, etc.
                 if amount_val >= 9.99:
                     days = 30
                 elif amount_val >= 5.0:
