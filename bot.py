@@ -1130,6 +1130,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # Compress to 480p (high quality but very lightweight ~10MB)
             cmd = [
                 "ffmpeg", "-y",
+                "-threads", "1",         # Limit FFmpeg to 1 thread to prevent OOM memory crash on Render Starter
                 "-i", video_path,
                 "-vf", "scale=-2:480",   # 480p height (clear and lightweight)
                 "-c:v", "libx264",
@@ -1142,8 +1143,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             
             try:
                 # Run FFmpeg compression in a thread to keep bot responsive
-                await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
                 compress_success = True
+            except subprocess.TimeoutExpired:
+                print("FFmpeg compression timed out after 90 seconds.")
+                compress_success = False
             except Exception as e:
                 print(f"Failed to compress original video to 480p: {e}")
                 compress_success = False
