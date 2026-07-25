@@ -1202,6 +1202,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # If both files/data are present, ask for default voice preference
     if user_data[user_id]["video"] and user_data[user_id]["srt_text"]:
+        # Delete previous voice select keyboard if it exists to ensure only one is visible
+        old_msg_id = user_data[user_id].get("voice_select_message_id")
+        if old_msg_id:
+            try:
+                await context.bot.delete_message(chat_id=user_id, message_id=old_msg_id)
+            except Exception:
+                pass
+                
         keyboard = [
             [
                 InlineKeyboardButton("👨 សំឡេងប្រុស (Pharith)", callback_data="voice_pref:male"),
@@ -1209,12 +1217,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ]
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
-        await update.message.reply_text(
+        msg = await update.message.reply_text(
             "🎭 សូមជ្រើសរើសប្រភេទសំឡេងនិយាយចម្បងសម្រាប់វីដេអូនេះ៖\n\n"
             "💡 **ចំណាំ**៖ ប្រសិនបើនៅក្នុងអត្ថបទ SRT មានដាក់ Tag ចំណាំ `[ប្រុស]` និង `[ស្រី]` នោះប្រព័ន្ធនឹង**ប្តូរសំឡេងដោយស្វ័យប្រវត្តិតែម្តង (Auto-Switch)**!",
             reply_markup=reply_markup,
             parse_mode="Markdown"
         )
+        user_data[user_id]["voice_select_message_id"] = msg.message_id
 
 async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles voice selection callback query."""
