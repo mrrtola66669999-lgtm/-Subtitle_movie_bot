@@ -961,8 +961,11 @@ def download_kuaishou_video(url, output_path):
         # Filter non-ascii characters from print
         safe_url = url.encode('ascii', errors='replace').decode('ascii')
         print(f"Running yt-dlp to download Kuaishou video from: {safe_url}")
-        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
         return os.path.exists(output_path) and os.path.getsize(output_path) > 0
+    except subprocess.TimeoutExpired:
+        print("yt-dlp download failed: Command timed out after 90 seconds.")
+        return False
     except subprocess.CalledProcessError as e:
         stderr_str = e.stderr.decode('utf-8', errors='replace').encode('ascii', errors='replace').decode('ascii')
         print(f"yt-dlp download failed with code {e.returncode}. Stderr: {stderr_str}")
