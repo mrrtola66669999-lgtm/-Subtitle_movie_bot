@@ -1053,7 +1053,21 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # 1. Video upload
     if update.message.video:
-        video_file = await update.message.video.get_file()
+        try:
+            video_file = await update.message.video.get_file()
+        except Exception as e:
+            error_str = str(e).lower()
+            if "file is too huge" in error_str or "file_stage_0_failed" in error_str or "too large" in error_str:
+                await update.message.reply_text(
+                    "⚠️ **វីដេអូដែលបងផ្ញើមកមានទំហំធំពេក (លើសពី ២០MB)!**\n\n"
+                    "ប្រព័ន្ធ Telegram មិនអនុញ្ញាតឱ្យ Bot ទាញយកឯកសារវីដេអូដែលមានទំហំលើសពី ២០MB ផ្ទាល់ឡើយបាទ។\n\n"
+                    "💡 **ដំណោះស្រាយ**៖ សូមបងផ្ញើវីដេអូនោះជា **លីង Kuaishou** ជំនួសវិញ (ប្រព័ន្ធអាចទាញយកបានរហូតដល់ ៥នាទី ទោះជាទំហំ ៧០MB ក៏ដោយ ព្រោះវាទាញយកក្រៅ Telegram ផ្ទាល់)។",
+                    parse_mode="Markdown"
+                )
+            else:
+                await update.message.reply_text(f"❌ មិនអាចទាញយកវីដេអូបានទេ៖ {e}")
+            return
+            
         video_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_input.mp4")
         await process_video_file(update, context, user_id, video_file, video_path)
 
@@ -1098,7 +1112,21 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 
         # If it is a Video file sent as document
         elif file_name.endswith('.mp4') or mime_type.startswith('video/'):
-            video_file = await doc.get_file()
+            try:
+                video_file = await doc.get_file()
+            except Exception as e:
+                error_str = str(e).lower()
+                if "file is too huge" in error_str or "file_stage_0_failed" in error_str or "too large" in error_str:
+                    await update.message.reply_text(
+                        "⚠️ **វីដេអូដែលបងផ្ញើមកមានទំហំធំពេក (លើសពី ២០MB)!**\n\n"
+                        "ប្រព័ន្ធ Telegram មិនអនុញ្ញាតឱ្យ Bot ទាញយកឯកសារវីដេអូដែលមានទំហំលើសពី ២០MB ផ្ទាល់ឡើយបាទ។\n\n"
+                        "💡 **ដំណោះស្រាយ**៖ សូមបងផ្ញើវីដេអូនោះជា **លីង Kuaishou** ជំនួសវិញ (ប្រព័ន្ធអាចទាញយកបានរហូតដល់ ៥នាទី ទោះជាទំហំ ៧០MB ក៏ដោយ ព្រោះវាទាញយកក្រៅ Telegram ផ្ទាល់)។",
+                        parse_mode="Markdown"
+                    )
+                else:
+                    await update.message.reply_text(f"❌ មិនអាចទាញយកវីដេអូបានទេ៖ {e}")
+                return
+                
             video_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_input.mp4")
             await process_video_file(update, context, user_id, video_file, video_path)
 
