@@ -222,7 +222,7 @@ def separate_vocals_and_music(audio_path, output_dir):
     return instrumental_path, vocals_path
 
 def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path, user_id, keep_bgm=True):
-    """Mixes synthesized Khmer voice (100% volume) with separated BGM (15% volume), completely discarding Chinese vocals."""
+    """Mixes synthesized Khmer voice (100% volume) with original audio (ducked to 15% volume during speech, 100% during silence)."""
     duration_ms = int(video_duration * 1000)
     
     if subtitles:
@@ -244,10 +244,7 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
             except Exception as e:
                 print(f"Error overlaying clip at {sub['start_ms']} ms: {e}")
                 
-    # Extract, separate, and mix background music
     original_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_audio.wav")
-    instrumental_path = None
-    vocals_path = None
     bg_music = None
     
     if not keep_bgm:
@@ -267,43 +264,52 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
             ]
             subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             
-            # Step 2: Separate vocals and BGM using audio-separator
-            print("Running AI Audio Separator (vocal removal)...")
-            instrumental_path, vocals_path = separate_vocals_and_music(original_audio_path, DOWNLOAD_DIR)
-            
-            # Step 3: Load separated background music
-            if instrumental_path and os.path.exists(instrumental_path):
-                print("Successfully separated BGM. Loading BGM track...")
-                instrumental_audio = AudioSegment.from_file(instrumental_path)
+            # Step 2: Load original audio and apply fast ducking
+            if os.path.exists(original_audio_path):
+                print("Applying fast audio ducking to background music...")
+                original_audio = AudioSegment.from_file(original_audio_path)
                 
-                # Loop/slice BGM to match video duration
-                bg_music = instrumental_audio
-                while len(bg_music) < duration_ms:
-                    bg_music += instrumental_audio
-                bg_music = bg_music[:duration_ms]
+                # Cut/pad original audio to match duration
+                bg_music = original_audio[:duration_ms]
                 
-                # Duck BGM volume to exactly 15% (Volume 0.15 = -16.5 dB)
-                bg_music = bg_music.apply_gain(-16.5)
+                # Slices & Ducks original audio volume during subtitle timings
+                ducked_bg_music = AudioSegment.silent(duration=0, frame_rate=44100)
+                last_end = 0
+                
+                # Sort subtitles by start time to slice chronologically
+                sorted_subs = sorted(subtitles, key=lambda s: s['start_ms'])
+                
+                for sub in sorted_subs:
+                    start = sub['start_ms']
+                    end = sub['end_ms']
+                    
+                    if start > last_end:
+                        # Gap: Keep original background audio at 100% volume (0 dB gain change)
+                        ducked_bg_music += bg_music[last_end:start]
+                    
+                    # Speech: Duck background audio by 18 dB (equivalent to 12.5% volume)
+                    ducked_bg_music += bg_music[start:end].apply_gain(-18.0)
+                    last_end = end
+                
+                # Append the rest of the original audio if any
+                if last_end < len(bg_music):
+                    ducked_bg_music += bg_music[last_end:]
+                
+                bg_music = ducked_bg_music
             else:
-                raise Exception("Instrumental file not generated.")
+                raise Exception("Original audio file extraction failed.")
                 
         except Exception as e:
-            print(f"Error during AI Audio Separation: {e}. Falling back to silence.")
+            print(f"Error during Audio Ducking: {e}. Falling back to silence.")
             bg_music = AudioSegment.silent(duration=duration_ms, frame_rate=44100)
         
         finally:
-            # Cleanup intermediate WAV files immediately to save disk space
+            # Cleanup intermediate WAV file immediately to save disk space
             if os.path.exists(original_audio_path):
                 try: os.remove(original_audio_path)
                 except Exception: pass
-            if instrumental_path and os.path.exists(instrumental_path):
-                try: os.remove(instrumental_path)
-                except Exception: pass
-            if vocals_path and os.path.exists(vocals_path):
-                try: os.remove(vocals_path)
-                except Exception: pass
             
-    # Overlay dubbed voices (Volume 1.0) onto background music (Volume 0.15)
+    # Overlay dubbed voices (100% volume) onto ducked background music
     final_audio = bg_music.overlay(dubbed_audio)
     
     # Export mixed audio to WAV
@@ -789,6 +795,59 @@ async def process_dubbing(user_id):
         if os.path.exists(user_clips_dir):
             shutil.rmtree(user_clips_dir, ignore_errors=True)
 
+async def process_dubbing_audio(user_id, keep_bgm=True):
+    """Main pipeline for generating dubbed audio track only."""
+    video_path = user_data[user_id]["video"]
+    srt_content = user_data[user_id]["srt_text"]
+    output_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_dubbed_final.mp3")
+    
+    # 1. Parse SRT
+    subtitles = parse_srt_content(srt_content)
+    if not subtitles:
+        raise Exception("មិនអាចស្វែងរក timing ឬ text ក្នុង File/Text SRT បានទេ។")
+        
+    user_clips_dir = os.path.join(DOWNLOAD_DIR, f"{user_id}_clips")
+    os.makedirs(user_clips_dir, exist_ok=True)
+    
+    try:
+        # 2. Generate voices concurrently
+        default_voice = user_data[user_id].get("default_voice", "female")
+        tasks = []
+        for i, sub in enumerate(subtitles):
+            voice, clean_text = detect_voice_and_clean_text(sub['text'], default_voice=default_voice)
+            clip_path = os.path.join(user_clips_dir, f"clip_{i}.mp3")
+            sub['audio_path'] = clip_path
+            tasks.append(generate_voice_file(clean_text, voice, clip_path))
+            
+        await asyncio.gather(*tasks)
+        
+        # 3. Mix timeline
+        video_duration = get_video_duration(video_path)
+        mixed_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_temp_mixed.wav")
+        await mix_audio_timeline(subtitles, video_path, video_duration, mixed_audio_path, user_id, keep_bgm)
+        
+        # Convert WAV to MP3 using FFmpeg (highly compressed, 1-2MB size!)
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", mixed_audio_path,
+            "-codec:a", "libmp3lame",
+            "-qscale:a", "4",
+            output_audio_path
+        ]
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        
+        if os.path.exists(mixed_audio_path):
+            os.remove(mixed_audio_path)
+            
+        if not os.path.exists(output_audio_path):
+            raise Exception("Failed to generate dubbed MP3 file.")
+            
+        return output_audio_path
+        
+    finally:
+        if os.path.exists(user_clips_dir):
+            shutil.rmtree(user_clips_dir, ignore_errors=True)
+
 def cleanup_user_files(user_id):
     """Deletes temporary input and output files for a user."""
     if user_id in user_data:
@@ -806,6 +865,14 @@ def cleanup_user_files(user_id):
                 os.remove(output_video_path)
             except Exception as e:
                 print(f"Error removing output video: {e}")
+                
+        # Remove output audio
+        output_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_dubbed_final.mp3")
+        if os.path.exists(output_audio_path):
+            try:
+                os.remove(output_audio_path)
+            except Exception as e:
+                print(f"Error removing output audio: {e}")
                 
         user_data[user_id] = {"video": None, "srt_text": None}
 
@@ -1321,11 +1388,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         
         if pref == "male":
             user_data[user_id]["default_voice"] = "male"
-            user_data[user_id]["keep_bgm"] = False  # Always fast mode (mute original audio completely)
             voice_label = "👨 សំឡេងប្រុស (Pharith)"
         else: # female
             user_data[user_id]["default_voice"] = "female"
-            user_data[user_id]["keep_bgm"] = False  # Always fast mode (mute original audio completely)
             voice_label = "👩 សំឡេងស្រី (Sreymom)"
             
         # Check if we have the files
@@ -1333,41 +1398,107 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             await query.edit_message_text("❌ មិនអាចដំណើរការបានទេ ដោយសារបាត់ឯកសារវីដេអូ ឬ SRT។ សូមផ្ញើឯកសារម្តងទៀត។")
             return
             
-        await query.edit_message_text(f"✅ បានជ្រើសរើស៖ {voice_label}\n⏳ កំពុងដំណើរការ Dubbing... សូមរង់ចាំមួយភ្នែត!")
+        checkout_text = (
+            f"✅ បានជ្រើសរើស៖ **{voice_label}**\n\n"
+            "📊 **សូមជ្រើសរើសប្រភេទឯកសារដែលលោកអ្នកចង់ទទួលបាន៖**"
+        )
+        keyboard = [
+            [InlineKeyboardButton(text="🎥 វីដេអូពេញលេញ (Full Video)", callback_data="output_type:video")],
+            [InlineKeyboardButton(text="🎵 យកតែ File សំឡេងខ្មែរ + ភ្លេងដើម (ជាមួយ BGM)", callback_data="output_type:audio_bgm")],
+            [InlineKeyboardButton(text="🗣️ យកតែ File សំឡេងខ្មែរ (គ្មានភ្លេងដើម)", callback_data="output_type:audio_only")]
+        ]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        await query.edit_message_text(checkout_text, reply_markup=reply_markup, parse_mode="Markdown")
+        return
+
+    elif data.startswith("output_type:"):
+        out_type = data.split(":")[1]
+        
+        # Check if we have the files
+        if not user_data[user_id]["video"] or not user_data[user_id]["srt_text"]:
+            await query.edit_message_text("❌ មិនអាចដំណើរការបានទេ ដោយសារបាត់ឯកសារវីដេអូ ឬ SRT។ សូមផ្ញើឯកសារម្តងទៀត។")
+            return
+            
+        voice_label = "សំឡេងខ្មែរ"
+        default_voice = user_data[user_id].get("default_voice", "female")
+        if default_voice == "male":
+            voice_label = "👨 សំឡេងប្រុស (Pharith)"
+        elif default_voice == "female":
+            voice_label = "👩 សំឡេងស្រី (Sreymom)"
+            
+        # Determine status text
+        if out_type == "video":
+            status_text = "🎥 កំពុងដំណើរការ Dubbing វីដេអូ..."
+        elif out_type == "audio_bgm":
+            status_text = "🎵 កំពុងដំណើរការបង្កើត File សំឡេង + ភ្លេងដើម..."
+        else:
+            status_text = "🗣️ កំពុងដំណើរការបង្កើត File សំឡេងខ្មែរ..."
+            
+        await query.edit_message_text(f"✅ បានជ្រើសរើស៖ {voice_label}\n⏳ {status_text} សូមរង់ចាំមួយភ្លែត!")
+        
         if "messages_to_delete" not in user_data[user_id]:
             user_data[user_id]["messages_to_delete"] = []
         user_data[user_id]["messages_to_delete"].append(query.message.message_id)
         
         try:
-            output_video = await process_dubbing(user_id)
-            if output_video and os.path.exists(output_video):
-                sending_dubbed_msg = await query.message.reply_text("📤 ដំណើរការរួចរាល់! កំពុងផ្ញើវីដេអូចុងក្រោយត្រឡប់ទៅកាន់អ្នក...")
-                user_data[user_id]["messages_to_delete"].append(sending_dubbed_msg.message_id)
-                
-                with open(output_video, 'rb') as video_file:
-                    await query.message.reply_video(
-                        video=video_file, 
-                        caption="🎥 វីដេអូដែលបានបញ្ចូលសំឡេងខ្មែររួចរាល់ជាស្ថាពរ! @Subtitle_movie_bot",
-                        write_timeout=300
-                    )
-                
-                # Delete user's SRT message from Telegram to clean up chat history
-                srt_msg_id = user_data[user_id].get("srt_message_id")
-                if srt_msg_id:
-                    try:
-                        await context.bot.delete_message(chat_id=query.message.chat_id, message_id=srt_msg_id)
-                    except Exception as e:
-                        print(f"Error deleting user SRT message: {e}")
-                        
-                # Delete all tracked intermediate status messages
-                for msg_id in user_data[user_id].get("messages_to_delete", []):
-                    try:
-                        await context.bot.delete_message(chat_id=query.message.chat_id, message_id=msg_id)
-                    except Exception as e:
-                        print(f"Error deleting intermediate message: {e}")
-                user_data[user_id]["messages_to_delete"] = []
+            if out_type == "video":
+                # Process Full Video (keep_bgm=True using fast ducking)
+                user_data[user_id]["keep_bgm"] = True
+                output_file = await process_dubbing(user_id)
+                if output_file and os.path.exists(output_file):
+                    sending_msg = await query.message.reply_text("📤 ដំណើរការរួចរាល់! កំពុងផ្ញើវីដេអូចុងក្រោយត្រឡប់ទៅកាន់អ្នក...")
+                    user_data[user_id]["messages_to_delete"].append(sending_msg.message_id)
+                    with open(output_file, 'rb') as f:
+                        await query.message.reply_video(
+                            video=f,
+                            caption="🎥 វីដេអូដែលបានបញ្ចូលសំឡេងខ្មែររួចរាល់ជាស្ថាពរ! @Subtitle_movie_bot",
+                            write_timeout=300
+                        )
+                else:
+                    raise Exception("Failed to generate output video.")
             else:
-                await query.message.reply_text("❌ មានបញ្ហាក្នុងការបង្កើតវីដេអូ!")
+                # Process Audio only (keep_bgm=True/False)
+                keep_bgm = (out_type == "audio_bgm")
+                output_file = await process_dubbing_audio(user_id, keep_bgm=keep_bgm)
+                if output_file and os.path.exists(output_file):
+                    sending_msg = await query.message.reply_text("📤 ដំណើរការរួចរាល់! កំពុងផ្ញើ File សំឡេងខ្មែរត្រឡប់ទៅកាន់អ្នក...")
+                    user_data[user_id]["messages_to_delete"].append(sending_msg.message_id)
+                    
+                    caption_text = (
+                        "🎵 **File សំឡេងខ្មែរលាយភ្លេងរួចរាល់ជាស្ថាពរ!** @Subtitle_movie_bot\n\n"
+                        "💡 **របៀបប្រើក្នុង CapCut**៖ ទាញវីដេអូដើមចូល រួចទាញ File សំឡេងនេះចូលដាក់តម្រឹមឱ្យស្មើគ្នានៅវិនាទី 00:00 រួចបិទសំឡេងវីដេអូដើម (Mute) ជាការស្រេចបាទ។"
+                        if keep_bgm else
+                        "🗣️ **File សំឡេងខ្មែរ (គ្មានភ្លេង) រួចរាល់ជាស្ថាពរ!** @Subtitle_movie_bot\n\n"
+                        "💡 **របៀបប្រើក្នុង CapCut**៖ ទាញវីដេអូដើមចូល (បន្ថយសំឡេងវីដេអូដើមសល់ ២០% សម្រាប់យកភ្លេង) រួចទាញ File សំឡេងនេះចូលដាក់តម្រឹមឱ្យស្មើគ្នានៅវិនាទី 00:00 ជាការស្រេចបាទ។"
+                    )
+                    
+                    with open(output_file, 'rb') as f:
+                        await context.bot.send_audio(
+                            chat_id=query.message.chat_id,
+                            audio=f,
+                            title="Khmer Dubbed Voice" if not keep_bgm else "Khmer Dubbed + BGM",
+                            performer="Subtitle Movie Bot",
+                            caption=caption_text,
+                            write_timeout=300
+                        )
+                else:
+                    raise Exception("Failed to generate output audio.")
+            
+            # Delete user's SRT message from Telegram to clean up chat history
+            srt_msg_id = user_data[user_id].get("srt_message_id")
+            if srt_msg_id:
+                try:
+                    await context.bot.delete_message(chat_id=query.message.chat_id, message_id=srt_msg_id)
+                except Exception:
+                    pass
+            # Delete intermediate status messages
+            for msg_id in user_data[user_id].get("messages_to_delete", []):
+                try:
+                    await context.bot.delete_message(chat_id=query.message.chat_id, message_id=msg_id)
+                except Exception:
+                    pass
+            user_data[user_id]["messages_to_delete"] = []
+            
         except Exception as e:
             await query.message.reply_text(f"❌ Error: {str(e)}")
         finally:
