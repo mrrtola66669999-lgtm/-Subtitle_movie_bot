@@ -795,8 +795,8 @@ async def process_dubbing(user_id):
         if os.path.exists(user_clips_dir):
             shutil.rmtree(user_clips_dir, ignore_errors=True)
 
-async def process_dubbing_audio(user_id, keep_bgm=True):
-    """Main pipeline for generating dubbed audio track only."""
+async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None, voice_label=""):
+    """Main pipeline for generating dubbed audio track only with progress updates."""
     video_path = user_data[user_id]["video"]
     srt_content = user_data[user_id]["srt_text"]
     output_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_dubbed_final.mp3")
@@ -813,18 +813,62 @@ async def process_dubbing_audio(user_id, keep_bgm=True):
         # 2. Generate voices concurrently
         default_voice = user_data[user_id].get("default_voice", "female")
         tasks = []
+        
+        # Progress tracking variables
+        completed_tts = 0
+        total_tts = len(subtitles)
+        last_percent = 0
+        
+        async def generate_voice_with_progress(text, voice, path):
+            nonlocal completed_tts, last_percent
+            await generate_voice_file(text, voice, path)
+            completed_tts += 1
+            if query and voice_label:
+                # Calculate progress from 5% to 70%
+                percent = 5 + int((completed_tts / total_tts) * 65)
+                # Only update Telegram message every 10% change to avoid rate limits
+                if percent >= last_percent + 10 or completed_tts == total_tts:
+                    last_percent = percent
+                    try:
+                        await query.edit_message_text(
+                            f"✅ បានជ្រើសរើស៖ {voice_label}\n"
+                            f"⏳ កំពុងដំណើរការបង្កើត File សំឡេងខ្មែរ... {percent}%"
+                        )
+                    except Exception:
+                        pass
+                        
         for i, sub in enumerate(subtitles):
             voice, clean_text = detect_voice_and_clean_text(sub['text'], default_voice=default_voice)
             clip_path = os.path.join(user_clips_dir, f"clip_{i}.mp3")
             sub['audio_path'] = clip_path
-            tasks.append(generate_voice_file(clean_text, voice, clip_path))
+            tasks.append(generate_voice_with_progress(clean_text, voice, clip_path))
             
         await asyncio.gather(*tasks)
+        
+        # Update progress to 80% for Mixing timeline stage
+        if query and voice_label:
+            try:
+                await query.edit_message_text(
+                    f"✅ បានជ្រើសរើស៖ {voice_label}\n"
+                    f"⏳ កំពុងលាយសំឡេងខ្មែរ ជាមួយភ្លេងដើម (BGM)... 80%"
+                )
+            except Exception:
+                pass
         
         # 3. Mix timeline
         video_duration = get_video_duration(video_path)
         mixed_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_temp_mixed.wav")
         await mix_audio_timeline(subtitles, video_path, video_duration, mixed_audio_path, user_id, keep_bgm)
+        
+        # Update progress to 95% for MP3 compression stage
+        if query and voice_label:
+            try:
+                await query.edit_message_text(
+                    f"✅ បានជ្រើសរើស៖ {voice_label}\n"
+                    f"⏳ កំពុងបង្រួមឯកសារសំឡេងជា MP3... 95%"
+                )
+            except Exception:
+                pass
         
         # Convert WAV to MP3 using FFmpeg (highly compressed, 1-2MB size!)
         cmd = [
@@ -1430,10 +1474,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         if "messages_to_delete" not in user_data[user_id]:
             user_data[user_id]["messages_to_delete"] = []
         user_data[user_id]["messages_to_delete"].append(query.message.message_id)
-        
         try:
-            # Directly process audio mixed with background music
-            output_file = await process_dubbing_audio(user_id, keep_bgm=True)
+            # Directly process audio mixed with background music (passing query/context for progress updates)
+            output_file = await process_dubbing_audio(user_id, keep_bgm=True, query=query, context=context, voice_label=voice_label)
             if output_file and os.path.exists(output_file):
                 sending_msg = await query.message.reply_text("📤 ដំណើរការរួចរាល់! កំពុងផ្ញើ File សំឡេងខ្មែរត្រឡប់ទៅកាន់អ្នក...")
                 user_data[user_id]["messages_to_delete"].append(sending_msg.message_id)
