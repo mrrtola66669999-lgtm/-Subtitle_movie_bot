@@ -757,7 +757,8 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
     """Main pipeline for generating dubbed audio track only with progress updates."""
     video_path = user_data[user_id]["video"]
     srt_content = user_data[user_id]["srt_text"]
-    output_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_dubbed_final.mp3")
+    import time
+    output_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_dubbed_final_{int(time.time())}.mp3")
     
     # 1. Parse SRT
     subtitles = parse_srt_content(srt_content)
@@ -881,13 +882,14 @@ def cleanup_user_files(user_id):
             except Exception as e:
                 print(f"Error removing output video: {e}")
                 
-        # Remove output audio
-        output_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_dubbed_final.mp3")
-        if os.path.exists(output_audio_path):
-            try:
-                os.remove(output_audio_path)
-            except Exception as e:
-                print(f"Error removing output audio: {e}")
+        # Remove output audio (matching any dynamic timestamps)
+        for filename in os.listdir(DOWNLOAD_DIR):
+            if filename.startswith(f"{user_id}_dubbed_final"):
+                file_path = os.path.join(DOWNLOAD_DIR, filename)
+                try:
+                    os.remove(file_path)
+                except Exception as e:
+                    print(f"Error removing output audio file {filename}: {e}")
                 
         user_data[user_id] = {"video": None, "srt_text": None}
 
@@ -1438,12 +1440,14 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 user_data[user_id]["messages_to_delete"].append(sending_msg.message_id)
                 
                 caption_text = "🎵 **File សំឡេងខ្មែរសម្រាយរួចរាល់ជាស្ថាពរ!** @Subtitle_movie_bot"
+                time_str = datetime.now().strftime("%d-%m %H:%M")
+                audio_title = f"Khmer Dubbed ({time_str})"
                 
                 with open(output_file, 'rb') as f:
                     await context.bot.send_audio(
                         chat_id=query.message.chat_id,
                         audio=f,
-                        title="Khmer Dubbed Voice Only",
+                        title=audio_title,
                         performer="Subtitle Movie Bot",
                         caption=caption_text,
                         write_timeout=300
