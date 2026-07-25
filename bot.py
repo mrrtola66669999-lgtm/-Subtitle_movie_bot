@@ -1120,40 +1120,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             user_data[user_id]["video"] = video_path
             await status_msg.delete()
             
-            # Compress and send a lightweight version of the video back to the user for Gemini SRT generation
-            compress_status = await update.message.reply_text("⚡ កំពុងបង្រួមវីដេអូដើមឱ្យស្រាល ដើម្បីផ្ញើជូនបងបានលឿន...")
-            compressed_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_compressed_original.mp4")
-            
-            compress_success = await asyncio.to_thread(compress_video, video_path, compressed_path)
-            
-            if compress_success and os.path.exists(compressed_path):
-                await compress_status.edit_text("📤 កំពុងផ្ញើវីដេអូដើមជូនបង...")
-                try:
-                    with open(compressed_path, 'rb') as video_file:
-                        await update.message.reply_video(
-                            video=video_file,
-                            caption="📥 នេះជាវីដេអូដើមដែលបានទាញយកពី Kuaishou រួចរាល់! បងអាចរក្សាទុកវាចូលក្នុង Gallery/Photos ដើម្បីយកទៅបង្កើត File SRT ក្នុង Gemini បានបាទ។",
-                            write_timeout=300
-                        )
-                    await compress_status.delete()
-                except Exception as e:
-                    await compress_status.edit_text(f"❌ មិនអាចផ្ញើវីដេអូត្រឡប់ទៅវិញបានទេ៖ {e}")
-                finally:
-                    if os.path.exists(compressed_path):
-                        os.remove(compressed_path)
-            else:
-                # Fallback to sending original if compression failed
-                await compress_status.edit_text("📤 កំពុងផ្ញើវីដេអូដើមជូនបង (ទំហំដើម)...")
-                try:
-                    with open(video_path, 'rb') as video_file:
-                        await update.message.reply_video(
-                            video=video_file,
-                            caption="📥 នេះជាវីដេអូដើមដែលបានទាញយកពី Kuaishou រួចរាល់! បងអាចរក្សាទុកវាចូលក្នុង Gallery/Photos ដើម្បីយកទៅបង្កើត File SRT ក្នុង Gemini បានបាទ។",
-                            write_timeout=300
-                        )
-                    await compress_status.delete()
-                except Exception as e:
-                    await compress_status.edit_text(f"❌ មិនអាចផ្ញើវីដេអូត្រឡប់ទៅវិញបានទេ៖ {e}")
+            # Send the original high-quality video back to the user for Gemini SRT generation
+            upload_status = await update.message.reply_text("📤 កំពុងផ្ញើវីដេអូដើម (កម្រិតច្បាស់ HD) ជូនបង...")
+            try:
+                with open(video_path, 'rb') as video_file:
+                    await update.message.reply_video(
+                        video=video_file,
+                        caption="📥 នេះជាវីដេអូដើមច្បាស់ល្អដែលបានទាញយកពី Kuaishou រួចរាល់! បងអាចរក្សាទុកវាចូលក្នុង Gallery/Photos ដើម្បីយកទៅបង្កើត File SRT ក្នុង Gemini បានបាទ។",
+                        write_timeout=300
+                    )
+                await upload_status.delete()
+            except Exception as e:
+                await upload_status.edit_text(f"❌ មិនអាចផ្ញើវីដេអូត្រឡប់ទៅវិញបានទេ៖ {e}")
             
             # Try to extract subtitles
             srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
