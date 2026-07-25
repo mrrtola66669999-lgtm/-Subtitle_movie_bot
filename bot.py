@@ -832,7 +832,8 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
         # 3. Mix timeline
         video_duration = get_video_duration(video_path)
         mixed_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_temp_mixed.wav")
-        await mix_audio_timeline(subtitles, video_path, video_duration, mixed_audio_path, user_id, keep_bgm)
+        # Run pydub mixing in a thread to keep the event loop non-blocking
+        await asyncio.to_thread(mix_audio_timeline, subtitles, video_path, video_duration, mixed_audio_path, user_id, keep_bgm)
         
         # Update progress to 95% for MP3 compression stage
         if query and voice_label:
