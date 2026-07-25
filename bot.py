@@ -261,8 +261,8 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
                         # Gap: Keep original background audio at 100% volume (0 dB gain change)
                         ducked_bg_music += bg_music[last_end:start]
                     
-                    # Speech: Duck background audio by 18 dB (equivalent to 12.5% volume)
-                    ducked_bg_music += bg_music[start:end].apply_gain(-18.0)
+                    # Speech: Mute background audio completely (-100 dB) to remove the original Chinese voice
+                    ducked_bg_music += bg_music[start:end].apply_gain(-100.0)
                     last_end = end
                 
                 # Append the rest of the original audio if any
