@@ -20,7 +20,6 @@ from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import Application, CommandHandler, MessageHandler, filters, ContextTypes, CallbackQueryHandler
 import edge_tts
 from pydub import AudioSegment
-from audio_separator.separator import Separator
 
 # Load environment variables
 load_dotenv()
@@ -195,31 +194,6 @@ def get_video_duration(video_path):
     except Exception as e:
         print(f"Error getting video duration: {e}")
         return 0.0
-
-def separate_vocals_and_music(audio_path, output_dir):
-    """Separates vocal and instrumental (background music) from an audio file using audio-separator."""
-    # Use default model cache folder or C:\Users\...\AppData\Local\Temp on Windows
-    separator = Separator(
-        output_dir=output_dir,
-        sample_rate=32000,  # Downsample to 32kHz to save 27% memory during processing
-        mdx_params={'hop_length': 1024, 'segment_size': 256, 'overlap': 0.02, 'batch_size': 1, 'enable_denoise': False}
-    )
-    # Load UVR-MDX-NET-Inst_3 ONNX model (lighter and much faster on CPU than Inst_HQ_3)
-    separator.load_model('UVR-MDX-NET-Inst_3.onnx')
-    
-    output_files = separator.separate(audio_path)
-    print(f"Separated files: {output_files}")
-    
-    instrumental_path = None
-    vocals_path = None
-    for file in output_files:
-        full_path = os.path.join(output_dir, file)
-        if "instrumental" in file.lower():
-            instrumental_path = full_path
-        elif "vocals" in file.lower():
-            vocals_path = full_path
-            
-    return instrumental_path, vocals_path
 
 def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path, user_id, keep_bgm=True):
     """Mixes synthesized Khmer voice (100% volume) with original audio (ducked to 15% volume during speech, 100% during silence)."""
