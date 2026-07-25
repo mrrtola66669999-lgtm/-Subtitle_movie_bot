@@ -54,76 +54,49 @@ def srt_time_to_ms(time_str):
 
 def detect_voice_and_clean_text(text, default_voice="female"):
     """
-    Detects if the text has [ប្រុស]/ប្រុស: or [ស្រី]/ស្រី: prefix markers (also supports parentheses, english tags, and Khmer colons).
+    Detects if the text has [ប្រុស]/ប្រុស: or [ស្រី]/ស្រី: prefix markers.
+    Also handles spacing variations, parentheses, brackets, English tags, and Khmer colons.
     Returns the selected voice and the cleaned text.
     """
     default_voice_name = "km-KH-PharithNeural" if default_voice == "male" else "km-KH-SreymomNeural"
     voice = default_voice_name
     
-    # Brackets and parentheses markers that can appear anywhere in the line
-    male_anywhere = [
-        r'\[ប្រុស\]', r'\(ប្រុស\)',
-        r'\[សំឡេងប្រុស\]', r'\(សំឡេងប្រុស\)',
-        r'\[male\]', r'\(male\)'
-    ]
-    female_anywhere = [
-        r'\[ស្រី\]', r'\(ស្រី\)',
-        r'\[សំឡេងស្រី\]', r'\(សំឡេងស្រី\)',
-        r'\[female\]', r'\(female\)'
+    # 1. Male voice patterns (matches [ប្រុស], (ប្រុស), [male], (male) with any spacing, e.g. "( ប្រុស )")
+    male_patterns = [
+        r'\[\s*ប្រុស\s*\]', r'\(\s*ប្រុស\s*\)',
+        r'\[\s*សំឡេងប្រុស\s*\]', r'\(\s*សំឡេងប្រុស\s*\)',
+        r'\[\s*male\s*\]', r'\(\s*male\s*\)',
+        r'^\s*ប្រុស\s*[:៖\-]\s*', r'^\s*សំឡេងប្រុស\s*[:៖\-]\s*', r'^\s*male\s*[:៖\-]\s*',
+        r'^\s*ប្រុស\s+', r'^\s*សំឡេងប្រុស\s+', r'^\s*male\s+'
     ]
     
-    # Colon/Khmer colon or space markers that typically appear at the start of the line
-    male_start = [
-        r'^ប្រុស\s*[:៖]\s*',
-        r'^ប្រុស\s+',
-        r'^សំឡេងប្រុស\s*[:៖]\s*',
-        r'^សំឡេងប្រុស\s+',
-        r'^male\s*[:៖]\s*',
-        r'^male\s+'
-    ]
-    female_start = [
-        r'^ស្រី\s*[:៖]\s*',
-        r'^ស្រី\s+',
-        r'^សំឡេងស្រី\s*[:៖]\s*',
-        r'^សំឡេងស្រី\s+',
-        r'^female\s*[:៖]\s*',
-        r'^female\s+'
+    # 2. Female voice patterns
+    female_patterns = [
+        r'\[\s*ស្រី\s*\]', r'\(\s*ស្រី\s*\)',
+        r'\[\s*សំឡេងស្រី\s*\]', r'\(\s*សំឡេងស្រី\s*\)',
+        r'\[\s*female\s*\]', r'\(\s*female\s*\)',
+        r'^\s*ស្រី\s*[:៖\-]\s*', r'^\s*សំឡេងស្រី\s*[:៖\-]\s*', r'^\s*female\s*[:៖\-]\s*',
+        r'^\s*ស្រី\s+', r'^\s*សំឡេងស្រី\s+', r'^\s*female\s+'
     ]
     
     is_male = False
     is_female = False
     
-    # Check and clean male markers anywhere
-    for pattern in male_anywhere:
+    for pattern in male_patterns:
         if re.search(pattern, text, re.IGNORECASE):
             is_male = True
             text = re.sub(pattern, "", text, flags=re.IGNORECASE)
             
-    # Check and clean male start markers
-    for pattern in male_start:
-        if re.search(pattern, text, re.IGNORECASE):
-            is_male = True
-            text = re.sub(pattern, "", text, flags=re.IGNORECASE)
-            
-    # Check and clean female markers anywhere
-    for pattern in female_anywhere:
+    for pattern in female_patterns:
         if re.search(pattern, text, re.IGNORECASE):
             is_female = True
             text = re.sub(pattern, "", text, flags=re.IGNORECASE)
             
-    # Check and clean female start markers
-    for pattern in female_start:
-        if re.search(pattern, text, re.IGNORECASE):
-            is_female = True
-            text = re.sub(pattern, "", text, flags=re.IGNORECASE)
-            
-    # Assign voice (strictly map to the requested voice names)
     if is_male:
         voice = "km-KH-PharithNeural"
     elif is_female:
         voice = "km-KH-SreymomNeural"
         
-    # Clean up double spaces or spaces left after tag removal
     text = re.sub(r'\s+', ' ', text).strip()
     return voice, text
 
@@ -166,8 +139,8 @@ def parse_srt_content(srt_content):
         
     return subtitles
 
-async def generate_voice_file(text, voice, output_path):
-    """Generates audio file using edge-tts."""
+async def generate_voice_file(text, voice, output_path, rate="+0%"):
+    """Generates audio file using edge-tts with speed/rate support."""
     if not text.strip():
         return False
     try:
@@ -175,7 +148,7 @@ async def generate_voice_file(text, voice, output_path):
         if voice == "km-KH-PharithNeural":
             voice = "km-KH-PisethNeural"
             
-        communicate = edge_tts.Communicate(text, voice)
+        communicate = edge_tts.Communicate(text, voice, rate=rate)
         await communicate.save(output_path)
         return True
     except Exception as e:
@@ -209,12 +182,26 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
     # Generate silence track for dubbed voices
     dubbed_audio = AudioSegment.silent(duration=duration_ms, frame_rate=44100)
     
-    for sub in subtitles:
+    for idx, sub in enumerate(subtitles):
         audio_path = sub.get('audio_path')
         if audio_path and os.path.exists(audio_path):
             try:
                 clip = AudioSegment.from_file(audio_path)
-                dubbed_audio = dubbed_audio.overlay(clip, position=sub['start_ms'])
+                
+                # Prevent overlapping the next speaker's start time by cropping the clip
+                start_pos = sub['start_ms']
+                end_pos = sub['end_ms']
+                
+                max_duration = end_pos - start_pos
+                if idx < len(subtitles) - 1:
+                    next_start = subtitles[idx + 1]['start_ms']
+                    if next_start > start_pos:
+                        max_duration = min(max_duration, next_start - start_pos)
+                        
+                if len(clip) > max_duration:
+                    clip = clip[:max_duration]
+                    
+                dubbed_audio = dubbed_audio.overlay(clip, position=start_pos)
             except Exception as e:
                 print(f"Error overlaying clip at {sub['start_ms']} ms: {e}")
                 
@@ -793,9 +780,9 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
         total_tts = len(subtitles)
         last_percent = 0
         
-        async def generate_voice_with_progress(text, voice, path):
+        async def generate_voice_with_progress(text, voice, path, rate="+0%"):
             nonlocal completed_tts, last_percent
-            await generate_voice_file(text, voice, path)
+            await generate_voice_file(text, voice, path, rate=rate)
             completed_tts += 1
             if query and voice_label:
                 # Calculate progress from 5% to 70%
@@ -813,9 +800,21 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
                         
         for i, sub in enumerate(subtitles):
             voice, clean_text = detect_voice_and_clean_text(sub['text'], default_voice=default_voice)
+            
+            # Calculate dynamic speech rate to prevent overlaps (target ~12 chars per second)
+            char_count = len(clean_text)
+            duration_sec = (sub['end_ms'] - sub['start_ms']) / 1000.0
+            rate = "+0%"
+            if duration_sec > 0:
+                char_per_sec = char_count / duration_sec
+                if char_per_sec > 12:
+                    speedup = int((char_per_sec / 12 - 1.0) * 100)
+                    if speedup > 50: speedup = 50  # Max 1.5x speedup to keep it natural
+                    rate = f"+{speedup}%"
+                    
             clip_path = os.path.join(user_clips_dir, f"clip_{i}.mp3")
             sub['audio_path'] = clip_path
-            tasks.append(generate_voice_with_progress(clean_text, voice, clip_path))
+            tasks.append(generate_voice_with_progress(clean_text, voice, clip_path, rate))
             
         await asyncio.gather(*tasks)
         
