@@ -1123,53 +1123,6 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             user_data[user_id]["video"] = video_path
             await status_msg.delete()
             
-            # Compress and send a clear version of the video back to the user for Gemini SRT generation
-            upload_status = await update.message.reply_text("⚡ កំពុងរៀបចំវីដេអូដើមឱ្យស្រាល និងច្បាស់ល្អ ផ្ញើជូនបង...")
-            compressed_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_clear_original.mp4")
-            
-            # Compress to 480p (high quality but very lightweight ~10MB)
-            cmd = [
-                "ffmpeg", "-y",
-                "-threads", "1",         # Limit FFmpeg to 1 thread to prevent OOM memory crash on Render Starter
-                "-i", video_path,
-                "-vf", "scale=-2:480",   # 480p height (clear and lightweight)
-                "-c:v", "libx264",
-                "-preset", "ultrafast",
-                "-crf", "26",            # Clear quality
-                "-c:a", "aac",
-                "-b:a", "128k",
-                compressed_path
-            ]
-            
-            try:
-                # Run FFmpeg compression in a thread to keep bot responsive
-                await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
-                compress_success = True
-            except subprocess.TimeoutExpired:
-                print("FFmpeg compression timed out after 90 seconds.")
-                compress_success = False
-            except Exception as e:
-                print(f"Failed to compress original video to 480p: {e}")
-                compress_success = False
-                
-            path_to_send = compressed_path if compress_success and os.path.exists(compressed_path) else video_path
-            
-            await upload_status.edit_text("📤 កំពុងផ្ញើវីដេអូដើមជូនបង...")
-            try:
-                with open(path_to_send, 'rb') as video_file:
-                    await update.message.reply_video(
-                        video=video_file,
-                        caption="📥 នេះជាវីដេអូដើមដែលបានទាញយកពី Kuaishou រួចរាល់! បងអាចចុចរក្សាទុកវាចូល Photos (Gallery) ដោយផ្ទាល់ដើម្បីយកទៅបង្កើត File SRT ក្នុង Gemini បាទ។",
-                        write_timeout=300
-                    )
-                await upload_status.delete()
-            except Exception as e:
-                await upload_status.edit_text(f"❌ មិនអាចផ្ញើវីដេអូត្រឡប់ទៅវិញបានទេ៖ {e}")
-            finally:
-                if os.path.exists(compressed_path):
-                    try: os.remove(compressed_path)
-                    except Exception: pass
-            
             # Try to extract subtitles
             srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
             has_subtitles = extract_subtitles_from_video(video_path, srt_path)
@@ -1183,7 +1136,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     os.remove(srt_path)
             
             if not user_data[user_id]["srt_text"]:
-                no_sub_msg = await update.message.reply_text("✅ ទទួលបានវីដេអូរួចរាល់! សូមផ្ញើ File SRT ឬ អត្ថបទ SRT មកបន្តទៀត ដើម្បីចាប់ផ្តើម Dubbing។")
+                no_sub_msg = await update.message.reply_text("✅ ទទួលបានវីដេអូពី Kuaishou រួចរាល់ហើយ! សូមផ្ញើ File SRT ឬ អត្ថបទ SRT មកបន្តទៀត ដើម្បីចាប់ផ្តើម Dubbing បាទ។")
                 if "messages_to_delete" not in user_data[user_id]:
                     user_data[user_id]["messages_to_delete"] = []
                 user_data[user_id]["messages_to_delete"].append(no_sub_msg.message_id)
