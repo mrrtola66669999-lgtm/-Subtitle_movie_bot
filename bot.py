@@ -1123,29 +1123,48 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             user_data[user_id]["video"] = video_path
             await status_msg.delete()
             
-            # Send the original high-quality video back to the user for Gemini SRT generation
-            direct_url = scrape_kuaishou_direct_url(url)
-            keyboard = []
-            if direct_url:
-                keyboard.append([InlineKeyboardButton("📥 ទាញយកវីដេអូ HD ផ្ទាល់ (លឿនបំផុត)", url=direct_url)])
-            reply_markup = InlineKeyboardMarkup(keyboard) if keyboard else None
+            # Compress and send a clear version of the video back to the user for Gemini SRT generation
+            upload_status = await update.message.reply_text("⚡ កំពុងរៀបចំវីដេអូដើមឱ្យស្រាល និងច្បាស់ល្អ ផ្ញើជូនបង...")
+            compressed_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_clear_original.mp4")
             
-            upload_status = await update.message.reply_text(
-                "📤 កំពុងផ្ញើវីដេអូដើម (កម្រិតច្បាស់ HD) ជូនបង...\n\n"
-                "💡 **គន្លឹះ**៖ បងអាចចុចប៊ូតុងខាងក្រោមដើម្បីទាញយកវីដេអូ HD ផ្ទាល់ពី Kuaishou ភ្លាមៗដោយមិនបាច់រង់ចាំ Bot ផ្ញើចប់ឡើយបាទ។",
-                reply_markup=reply_markup,
-                parse_mode="Markdown"
-            )
+            # Compress to 480p (high quality but very lightweight ~10MB)
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", video_path,
+                "-vf", "scale=-2:480",   # 480p height (clear and lightweight)
+                "-c:v", "libx264",
+                "-preset", "ultrafast",
+                "-crf", "26",            # Clear quality
+                "-c:a", "aac",
+                "-b:a", "128k",
+                compressed_path
+            ]
+            
             try:
-                with open(video_path, 'rb') as video_file:
+                # Run FFmpeg compression in a thread to keep bot responsive
+                await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                compress_success = True
+            except Exception as e:
+                print(f"Failed to compress original video to 480p: {e}")
+                compress_success = False
+                
+            path_to_send = compressed_path if compress_success and os.path.exists(compressed_path) else video_path
+            
+            await upload_status.edit_text("📤 កំពុងផ្ញើវីដេអូដើមជូនបង...")
+            try:
+                with open(path_to_send, 'rb') as video_file:
                     await update.message.reply_video(
                         video=video_file,
-                        caption="📥 នេះជាវីដេអូដើមច្បាស់ល្អដែលបានទាញយកពី Kuaishou រួចរាល់! បងអាចរក្សាទុកវាចូលក្នុង Gallery/Photos ដើម្បីយកទៅបង្កើត File SRT ក្នុង Gemini បានបាទ។",
+                        caption="📥 នេះជាវីដេអូដើមដែលបានទាញយកពី Kuaishou រួចរាល់! បងអាចចុចរក្សាទុកវាចូល Photos (Gallery) ដោយផ្ទាល់ដើម្បីយកទៅបង្កើត File SRT ក្នុង Gemini បាទ។",
                         write_timeout=300
                     )
                 await upload_status.delete()
             except Exception as e:
                 await upload_status.edit_text(f"❌ មិនអាចផ្ញើវីដេអូត្រឡប់ទៅវិញបានទេ៖ {e}")
+            finally:
+                if os.path.exists(compressed_path):
+                    try: os.remove(compressed_path)
+                    except Exception: pass
             
             # Try to extract subtitles
             srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
