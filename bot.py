@@ -1398,92 +1398,36 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             await query.edit_message_text("❌ មិនអាចដំណើរការបានទេ ដោយសារបាត់ឯកសារវីដេអូ ឬ SRT។ សូមផ្ញើឯកសារម្តងទៀត។")
             return
             
-        checkout_text = (
-            f"✅ បានជ្រើសរើស៖ **{voice_label}**\n\n"
-            "📊 **សូមជ្រើសរើសប្រភេទឯកសារដែលលោកអ្នកចង់ទទួលបាន៖**"
-        )
-        keyboard = [
-            [InlineKeyboardButton(text="🎥 វីដេអូពេញលេញ (Full Video)", callback_data="output_type:video")],
-            [InlineKeyboardButton(text="🎵 យកតែ File សំឡេងខ្មែរ + ភ្លេងដើម (ជាមួយ BGM)", callback_data="output_type:audio_bgm")],
-            [InlineKeyboardButton(text="🗣️ យកតែ File សំឡេងខ្មែរ (គ្មានភ្លេងដើម)", callback_data="output_type:audio_only")]
-        ]
-        reply_markup = InlineKeyboardMarkup(keyboard)
-        await query.edit_message_text(checkout_text, reply_markup=reply_markup, parse_mode="Markdown")
-        return
-
-    elif data.startswith("output_type:"):
-        out_type = data.split(":")[1]
-        
-        # Check if we have the files
-        if not user_data[user_id]["video"] or not user_data[user_id]["srt_text"]:
-            await query.edit_message_text("❌ មិនអាចដំណើរការបានទេ ដោយសារបាត់ឯកសារវីដេអូ ឬ SRT។ សូមផ្ញើឯកសារម្តងទៀត។")
-            return
-            
-        voice_label = "សំឡេងខ្មែរ"
-        default_voice = user_data[user_id].get("default_voice", "female")
-        if default_voice == "male":
-            voice_label = "👨 សំឡេងប្រុស (Pharith)"
-        elif default_voice == "female":
-            voice_label = "👩 សំឡេងស្រី (Sreymom)"
-            
-        # Determine status text
-        if out_type == "video":
-            status_text = "🎥 កំពុងដំណើរការ Dubbing វីដេអូ..."
-        elif out_type == "audio_bgm":
-            status_text = "🎵 កំពុងដំណើរការបង្កើត File សំឡេង + ភ្លេងដើម..."
-        else:
-            status_text = "🗣️ កំពុងដំណើរការបង្កើត File សំឡេងខ្មែរ..."
-            
-        await query.edit_message_text(f"✅ បានជ្រើសរើស៖ {voice_label}\n⏳ {status_text} សូមរង់ចាំមួយភ្លែត!")
+        await query.edit_message_text(f"✅ បានជ្រើសរើស៖ {voice_label}\n⏳ កំពុងដំណើរការបង្កើត File សំឡេង + ភ្លេងដើម... សូមរង់ចាំមួយភ្លែត!")
         
         if "messages_to_delete" not in user_data[user_id]:
             user_data[user_id]["messages_to_delete"] = []
         user_data[user_id]["messages_to_delete"].append(query.message.message_id)
         
         try:
-            if out_type == "video":
-                # Process Full Video (keep_bgm=True using fast ducking)
-                user_data[user_id]["keep_bgm"] = True
-                output_file = await process_dubbing(user_id)
-                if output_file and os.path.exists(output_file):
-                    sending_msg = await query.message.reply_text("📤 ដំណើរការរួចរាល់! កំពុងផ្ញើវីដេអូចុងក្រោយត្រឡប់ទៅកាន់អ្នក...")
-                    user_data[user_id]["messages_to_delete"].append(sending_msg.message_id)
-                    with open(output_file, 'rb') as f:
-                        await query.message.reply_video(
-                            video=f,
-                            caption="🎥 វីដេអូដែលបានបញ្ចូលសំឡេងខ្មែររួចរាល់ជាស្ថាពរ! @Subtitle_movie_bot",
-                            write_timeout=300
-                        )
-                else:
-                    raise Exception("Failed to generate output video.")
-            else:
-                # Process Audio only (keep_bgm=True/False)
-                keep_bgm = (out_type == "audio_bgm")
-                output_file = await process_dubbing_audio(user_id, keep_bgm=keep_bgm)
-                if output_file and os.path.exists(output_file):
-                    sending_msg = await query.message.reply_text("📤 ដំណើរការរួចរាល់! កំពុងផ្ញើ File សំឡេងខ្មែរត្រឡប់ទៅកាន់អ្នក...")
-                    user_data[user_id]["messages_to_delete"].append(sending_msg.message_id)
-                    
-                    caption_text = (
-                        "🎵 **File សំឡេងខ្មែរលាយភ្លេងរួចរាល់ជាស្ថាពរ!** @Subtitle_movie_bot\n\n"
-                        "💡 **របៀបប្រើក្នុង CapCut**៖ ទាញវីដេអូដើមចូល រួចទាញ File សំឡេងនេះចូលដាក់តម្រឹមឱ្យស្មើគ្នានៅវិនាទី 00:00 រួចបិទសំឡេងវីដេអូដើម (Mute) ជាការស្រេចបាទ។"
-                        if keep_bgm else
-                        "🗣️ **File សំឡេងខ្មែរ (គ្មានភ្លេង) រួចរាល់ជាស្ថាពរ!** @Subtitle_movie_bot\n\n"
-                        "💡 **របៀបប្រើក្នុង CapCut**៖ ទាញវីដេអូដើមចូល (បន្ថយសំឡេងវីដេអូដើមសល់ ២០% សម្រាប់យកភ្លេង) រួចទាញ File សំឡេងនេះចូលដាក់តម្រឹមឱ្យស្មើគ្នានៅវិនាទី 00:00 ជាការស្រេចបាទ។"
+            # Directly process audio mixed with background music
+            output_file = await process_dubbing_audio(user_id, keep_bgm=True)
+            if output_file and os.path.exists(output_file):
+                sending_msg = await query.message.reply_text("📤 ដំណើរការរួចរាល់! កំពុងផ្ញើ File សំឡេងខ្មែរត្រឡប់ទៅកាន់អ្នក...")
+                user_data[user_id]["messages_to_delete"].append(sending_msg.message_id)
+                
+                caption_text = (
+                    "🎵 **File សំឡេងខ្មែរលាយភ្លេងរួចរាល់ជាស្ថាពរ!** @Subtitle_movie_bot\n\n"
+                    "💡 **របៀបប្រើក្នុង CapCut**៖ ទាញវីដេអូដើមចូល រួចទាញ File សំឡេងនេះចូលដាក់តម្រឹមឱ្យស្មើគ្នានៅវិនាទី 00:00 រួចបិទសំឡេងវីដេអូដើម (Mute) ជាការស្រេចបាទ។"
+                )
+                
+                with open(output_file, 'rb') as f:
+                    await context.bot.send_audio(
+                        chat_id=query.message.chat_id,
+                        audio=f,
+                        title="Khmer Dubbed + BGM",
+                        performer="Subtitle Movie Bot",
+                        caption=caption_text,
+                        write_timeout=300
                     )
-                    
-                    with open(output_file, 'rb') as f:
-                        await context.bot.send_audio(
-                            chat_id=query.message.chat_id,
-                            audio=f,
-                            title="Khmer Dubbed Voice" if not keep_bgm else "Khmer Dubbed + BGM",
-                            performer="Subtitle Movie Bot",
-                            caption=caption_text,
-                            write_timeout=300
-                        )
-                else:
-                    raise Exception("Failed to generate output audio.")
-            
+            else:
+                raise Exception("Failed to generate dubbed audio file.")
+                
             # Delete user's SRT message from Telegram to clean up chat history
             srt_msg_id = user_data[user_id].get("srt_message_id")
             if srt_msg_id:
