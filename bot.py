@@ -673,6 +673,17 @@ async def trigger_manual_check(telegram_id: int, transaction_id: str, message_id
     return True
 
 # Bot handlers
+def get_welcome_text(user_id, status_override=None):
+    status_text = status_override if status_override else get_premium_status_text(user_id)
+    return (
+        f"សួស្តី! ខ្ញុំជា Bot បញ្ចូលសំឡេងខ្មែរ (Dubbing) 🎥🤖\n\n"
+        f"📋 ស្ថានភាព៖ {status_text}\n\n"
+        "**របៀបប្រើប្រាស់៖**\n"
+        "១. ផ្ញើលីង Kuaishou (ឬ File វីដេអូ)\n"
+        "២. ផ្ញើ File SRT (ឬ ចម្លងអត្ថបទ SRT ផ្ញើចូល)\n\n"
+        "💡 **គន្លឹះសំខាន់**៖ ប្រព័ន្ធប្តូរសំឡេង ប្រុស-ស្រី ដោយស្វ័យប្រវត្តិ (Auto-Switch) ទៅតាម Tag `[ប្រុស]` ឬ `[ស្រី]` នៅក្នុងអត្ថបទ SRT របស់បងបាទ!"
+    )
+
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handler for /start command."""
     user_id = update.message.from_user.id
@@ -680,21 +691,7 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     # Check premium status
     premium = is_user_premium(user_id)
-    status_text = get_premium_status_text(user_id)
-    
-    welcome_text = (
-        f"សួស្តី! ខ្ញុំជា Bot សម្រាប់បញ្ចូលសំឡេងខ្មែរ (Dubbing) ទៅក្នុងវីដេអូ។ 🎥🤖\n\n"
-        f"📋 ស្ថានភាពគណនីបច្ចុប្បន្ន៖ {status_text}\n\n"
-        "**របៀបប្រើប្រាស់៖**\n"
-        "១. ផ្ញើលីងវីដេអូ Kuaishou ឬ ផ្ញើ File វីដេអូ (.mp4) មកកាន់ខ្ញុំ\n"
-        "២. ផ្ញើ File SRT ឬ ចម្លងអត្ថបទ SRT (Paste Text) ផ្ញើមកកាន់ខ្ញុំ\n\n"
-        "⚠️ **ចំណាំសំខាន់៖**\n"
-        "- ប្រព័ន្ធមិនគាំទ្រវីដេអូដែលមានប្រវែងលើសពី **៥ នាទី** ឡើយ។\n"
-        "- ប្រសិនបើក្នុងអត្ថបទ SRT មានទាំងសំឡេងប្រុស និងស្រីលាយគ្នា ប្រព័ន្ធនឹង**ប្តូរសំឡេងដោយស្វ័យប្រវត្តិ (Auto-Switch)** ទៅតាមបន្ទាត់នីមួយៗ។\n"
-        "- ប្រើ `[ប្រុស]` ឬ `ប្រុស:` សម្រាប់សំឡេងប្រុស\n"
-        "- ប្រើ `[ស្រី]` ឬ `ស្រី:` សម្រាប់សំឡេងស្រី\n\n"
-        "នៅពេលទទួលបានឯកសារទាំងពីរនេះ ខ្ញុំនឹងចាប់ផ្តើមដំណើរការ Dubbing ជូនភ្លាមៗ!"
-    )
+    welcome_text = get_welcome_text(user_id)
     
     if not premium:
         keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
@@ -1397,19 +1394,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
 
     elif data == "back_to_start":
         await query.message.delete()
-        welcome_text = (
-            f"សួស្តី! ខ្ញុំជា Bot សម្រាប់បញ្ចូលសំឡេងខ្មែរ (Dubbing) ទៅក្នុងវីដេអូ។ 🎥🤖\n\n"
-            f"📋 ស្ថានភាពគណនីបច្ចុប្បន្ន៖ {get_premium_status_text(user_id)}\n\n"
-            "**របៀបប្រើប្រាស់៖**\n"
-            "១. ផ្ញើលីងវីដេអូ Kuaishou ឬ ផ្ញើ File វីដេអូ (.mp4) មកកាន់ខ្ញុំ\n"
-            "២. ផ្ញើ File SRT ឬ ចម្លងអត្ថបទ SRT (Paste Text) ផ្ញើមកកាន់ខ្ញុំ\n\n"
-            "⚠️ **ចំណាំសំខាន់៖**\n"
-            "- ប្រព័ន្ធមិនគាំទ្រវីដេអូដែលមានប្រវែងលើសពី **៥ នាទី** ឡើយ។\n"
-            "- ប្រសិនបើក្នុងអត្ថបទ SRT មានទាំងសំឡេងប្រុស និងស្រីលាយគ្នា ប្រព័ន្ធនឹង**ប្តូរសំឡេងដោយស្វ័យប្រវត្តិ (Auto-Switch)** ទៅតាមបន្ទាត់នីមួយៗ។\n"
-            "- ប្រើ `[ប្រុស]` ឬ `ប្រុស:` សម្រាប់សំឡេងប្រុស\n"
-            "- ប្រើ `[ស្រី]` ឬ `ស្រី:` សម្រាប់សំឡេងស្រី\n\n"
-            "នៅពេលទទួលបានឯកសារទាំងពីរនេះ ខ្ញុំនឹងចាប់ផ្តើមដំណើរការ Dubbing ជូនភ្លាមៗ!"
-        )
+        welcome_text = get_welcome_text(user_id)
         keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await query.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="Markdown")
@@ -1419,19 +1404,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         deactivate_user_premium(user_id)
         await query.answer("🔄 បាន Reset គណនីទៅជា Normal វិញរួចរាល់!", show_alert=True)
         await query.message.delete()
-        welcome_text = (
-            f"សួស្តី! ខ្ញុំជា Bot សម្រាប់បញ្ចូលសំឡេងខ្មែរ (Dubbing) ទៅក្នុងវីដេអូ។ 🎥🤖\n\n"
-            f"📋 ស្ថានភាពគណនីបច្ចុប្បន្ន៖ ❌ **Normal User** (មិនទាន់មាន Premium)\n\n"
-            "**របៀបប្រើប្រាស់៖**\n"
-            "១. ផ្ញើលីងវីដេអូ Kuaishou ឬ ផ្ញើ File វីដេអូ (.mp4) មកកាន់ខ្ញុំ\n"
-            "២. ផ្ញើ File SRT ឬ ចម្លងអត្ថបទ SRT (Paste Text) ផ្ញើមកកាន់ខ្ញុំ\n\n"
-            "⚠️ **ចំណាំសំខាន់៖**\n"
-            "- ប្រព័ន្ធមិនគាំទ្រវីដេអូដែលមានប្រវែងលើសពី **៥ នាទី** ឡើយ។\n"
-            "- ប្រសិនបើក្នុងអត្ថបទ SRT មានទាំងសំឡេងប្រុស និងស្រីលាយគ្នា ប្រព័ន្ធនឹង**ប្តូរសំឡេងដោយស្វ័យប្រវត្តិ (Auto-Switch)** ទៅតាមបន្ទាត់នីមួយៗ។\n"
-            "- ប្រើ `[ប្រុស]` ឬ `ប្រុស:` សម្រាប់សំឡេងប្រុស\n"
-            "- ប្រើ `[ស្រី]` ឬ `ស្រី:` សម្រាប់សំឡេងស្រី\n\n"
-            "នៅពេលទទួលបានឯកសារទាំងពីរនេះ ខ្ញុំនឹងចាប់ផ្តើមដំណើរការ Dubbing ជូនភ្លាមៗ!"
-        )
+        welcome_text = get_welcome_text(user_id, status_override="❌ **Normal User** (មិនទាន់មាន Premium)")
         keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await query.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="Markdown")
