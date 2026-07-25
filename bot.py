@@ -1241,15 +1241,46 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
         
+        # Download the QR image locally to bypass Namecheap ModSecurity blocking Telegram's user-agent
+        local_qr_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_qr.png")
+        download_success = False
+        try:
+            import aiohttp
+            async with aiohttp.ClientSession() as session:
+                async with session.get(qr_image_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15) as img_response:
+                    if img_response.status == 200:
+                        with open(local_qr_path, "wb") as f:
+                            f.write(await img_response.read())
+                        download_success = os.path.exists(local_qr_path) and os.path.getsize(local_qr_path) > 0
+        except Exception as e:
+            print(f"Failed to download QR image locally: {e}")
+            
         # Delete selection text message and send photo with checkout details
         await query.message.delete()
-        checkout_msg = await context.bot.send_photo(
-            chat_id=user_id,
-            photo=qr_image_url,
-            caption=checkout_text,
-            reply_markup=reply_markup,
-            parse_mode="Markdown"
-        )
+        
+        try:
+            if download_success:
+                with open(local_qr_path, 'rb') as photo_file:
+                    checkout_msg = await context.bot.send_photo(
+                        chat_id=user_id,
+                        photo=photo_file,
+                        caption=checkout_text,
+                        reply_markup=reply_markup,
+                        parse_mode="Markdown"
+                    )
+            else:
+                # Fallback to URL in case local download failed
+                checkout_msg = await context.bot.send_photo(
+                    chat_id=user_id,
+                    photo=qr_image_url,
+                    caption=checkout_text,
+                    reply_markup=reply_markup,
+                    parse_mode="Markdown"
+                )
+        finally:
+            if os.path.exists(local_qr_path):
+                try: os.remove(local_qr_path)
+                except Exception: pass
         
         # Save checkout metadata in active payments
         active_payments[user_id] = {
