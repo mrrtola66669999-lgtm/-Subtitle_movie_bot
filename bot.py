@@ -1452,25 +1452,25 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             await query.edit_message_text("❌ មិនអាចដំណើរការបានទេ ដោយសារបាត់ឯកសារវីដេអូ ឬ SRT។ សូមផ្ញើឯកសារម្តងទៀត។")
             return
             
-        await query.edit_message_text(f"✅ បានជ្រើសរើស៖ {voice_label}\n⏳ កំពុងដំណើរការបង្កើត File សំឡេង + ភ្លេងដើម... សូមរង់ចាំមួយភ្លែត!")
+        await query.edit_message_text(f"✅ បានជ្រើសរើស៖ {voice_label}\n⏳ កំពុងដំណើរការបង្កើត File សំឡេងខ្មែរ... សូមរង់ចាំមួយភ្លែត!")
         
         if "messages_to_delete" not in user_data[user_id]:
             user_data[user_id]["messages_to_delete"] = []
         user_data[user_id]["messages_to_delete"].append(query.message.message_id)
         try:
-            # Directly process audio mixed with background music (passing query/context for progress updates)
-            output_file = await process_dubbing_audio(user_id, keep_bgm=True, query=query, context=context, voice_label=voice_label)
+            # Directly process audio without original background music (keep_bgm=False)
+            output_file = await process_dubbing_audio(user_id, keep_bgm=False, query=query, context=context, voice_label=voice_label)
             if output_file and os.path.exists(output_file):
                 sending_msg = await query.message.reply_text("📤 ដំណើរការរួចរាល់! កំពុងផ្ញើ File សំឡេងខ្មែរត្រឡប់ទៅកាន់អ្នក...")
                 user_data[user_id]["messages_to_delete"].append(sending_msg.message_id)
                 
-                caption_text = "🎵 **File សំឡេងខ្មែរលាយភ្លេងរួចរាល់ជាស្ថាពរ!** @Subtitle_movie_bot"
+                caption_text = "🎵 **File សំឡេងខ្មែរសម្រាយរួចរាល់ជាស្ថាពរ!** @Subtitle_movie_bot"
                 
                 with open(output_file, 'rb') as f:
                     await context.bot.send_audio(
                         chat_id=query.message.chat_id,
                         audio=f,
-                        title="Khmer Dubbed + BGM",
+                        title="Khmer Dubbed Voice Only",
                         performer="Subtitle Movie Bot",
                         caption=caption_text,
                         write_timeout=300
