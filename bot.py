@@ -1504,9 +1504,12 @@ def main():
     init_db()
     print("Database initialized successfully.")
     
-    # Initialize Application
+    # Initialize Application with custom request timeouts to prevent large file upload timeouts
+    from telegram.request import HTTPXRequest
+    request_client = HTTPXRequest(connect_timeout=60, read_timeout=300, write_timeout=300)
+    
     print("Starting Telegram Movie Subtitle Dubbing Bot...")
-    application = Application.builder().token(BOT_TOKEN).build()
+    application = Application.builder().token(BOT_TOKEN).request(request_client).build()
     global_application = application
     
     # Start health check server for Render Web Service compatibility
