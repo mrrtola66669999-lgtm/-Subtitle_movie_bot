@@ -1124,7 +1124,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await status_msg.delete()
             
             # Send the original high-quality video back to the user for Gemini SRT generation
-            upload_status = await update.message.reply_text("📤 កំពុងផ្ញើវីដេអូដើម (កម្រិតច្បាស់ HD) ជូនបង...")
+            direct_url = scrape_kuaishou_direct_url(url)
+            keyboard = []
+            if direct_url:
+                keyboard.append([InlineKeyboardButton("📥 ទាញយកវីដេអូ HD ផ្ទាល់ (លឿនបំផុត)", url=direct_url)])
+            reply_markup = InlineKeyboardMarkup(keyboard) if keyboard else None
+            
+            upload_status = await update.message.reply_text(
+                "📤 កំពុងផ្ញើវីដេអូដើម (កម្រិតច្បាស់ HD) ជូនបង...\n\n"
+                "💡 **គន្លឹះ**៖ បងអាចចុចប៊ូតុងខាងក្រោមដើម្បីទាញយកវីដេអូ HD ផ្ទាល់ពី Kuaishou ភ្លាមៗដោយមិនបាច់រង់ចាំ Bot ផ្ញើចប់ឡើយបាទ។",
+                reply_markup=reply_markup,
+                parse_mode="Markdown"
+            )
             try:
                 with open(video_path, 'rb') as video_file:
                     await update.message.reply_video(
