@@ -1465,10 +1465,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 sending_msg = await query.message.reply_text("📤 ដំណើរការរួចរាល់! កំពុងផ្ញើ File សំឡេងខ្មែរត្រឡប់ទៅកាន់អ្នក...")
                 user_data[user_id]["messages_to_delete"].append(sending_msg.message_id)
                 
-                caption_text = (
-                    "🎵 **File សំឡេងខ្មែរលាយភ្លេងរួចរាល់ជាស្ថាពរ!** @Subtitle_movie_bot\n\n"
-                    "💡 **របៀបប្រើក្នុង CapCut**៖ ទាញវីដេអូដើមចូល រួចទាញ File សំឡេងនេះចូលដាក់តម្រឹមឱ្យស្មើគ្នានៅវិនាទី 00:00 រួចបិទសំឡេងវីដេអូដើម (Mute) ជាការស្រេចបាទ។"
-                )
+                caption_text = "🎵 **File សំឡេងខ្មែរលាយភ្លេងរួចរាល់ជាស្ថាពរ!** @Subtitle_movie_bot"
                 
                 with open(output_file, 'rb') as f:
                     await context.bot.send_audio(
