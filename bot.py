@@ -1901,6 +1901,20 @@ def run_health_check_server():
     print(f"Starting webhook and health check server on port {port}...")
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
 
+async def post_init(application: Application) -> None:
+    description_text = (
+        "🤖 ស្វាគមន៍មកកាន់ប្រព័ន្ធសម្រាយសំឡេងភាពយន្តដោយស្វ័យប្រវត្តិ (Khmer Dubbing Bot)!\n\n"
+        "ប្រព័ន្ធនេះត្រូវបានបង្កើតឡើងសម្រាប់បម្លែង និងបញ្ចូលសំឡេងនិយាយជាភាសាខ្មែរ ទៅលើវីដេអូរឿងភាគខ្លី ឬវីដេអូផ្សេងៗបានយ៉ាងរហ័ស 🚀🎉\n\n"
+        "👉 ទំនាក់ទំនងអ្នកបង្កើត៖ លោក ចិន្តា តុលា"
+    )
+    short_description_text = "បម្លែង និងបញ្ចូលសំឡេងនិយាយជាភាសាខ្មែរទៅលើវីដេអូដោយស្វ័យប្រវត្តិ 🚀"
+    try:
+        await application.bot.set_my_description(description=description_text)
+        await application.bot.set_my_short_description(short_description=short_description_text)
+        print("Bot description and short description updated successfully.")
+    except Exception as e:
+        print(f"Failed to set bot descriptions: {e}")
+
 def main():
     global global_application
     if not BOT_TOKEN or BOT_TOKEN == "YOUR_TELEGRAM_BOT_TOKEN_HERE":
@@ -1916,7 +1930,7 @@ def main():
     request_client = HTTPXRequest(connect_timeout=60, read_timeout=300, write_timeout=300)
     
     print("Starting Telegram Movie Subtitle Dubbing Bot...")
-    application = Application.builder().token(BOT_TOKEN).request(request_client).build()
+    application = Application.builder().token(BOT_TOKEN).request(request_client).post_init(post_init).build()
     global_application = application
     
     # Start health check server for Render Web Service compatibility
