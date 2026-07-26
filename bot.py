@@ -1315,6 +1315,20 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif update.message.text and "-->" in update.message.text:
         user_data[user_id]["srt_text"] = update.message.text
         user_data[user_id]["srt_message_id"] = update.message.message_id
+        
+        # Check if the copy-pasted SRT text might be truncated due to Telegram's 4096 character limit
+        subtitles = parse_srt_content(update.message.text)
+        if subtitles:
+            first_start_ms = subtitles[0]['start_ms']
+            if first_start_ms > 15000 and len(update.message.text) > 3000:
+                await update.message.reply_text(
+                    "⚠️ **ប្រុងប្រយ័ត្ន៖ អត្ថបទ SRT របស់បងអាចនឹងត្រូវកាត់ដាច់!**\n\n"
+                    f"ប្រព័ន្ធកត់សម្គាល់ឃើញថា អត្ថបទដែលបងផ្ញើមក ចាប់ផ្ដើមនិយាយយឺតខ្លាំង (នៅនាទីទី {int(first_start_ms/1000)} វិនាទី) "
+                    "ដែលនេះច្រើនតែកើតឡើងដោយសារ Telegram កាត់ផ្ដាច់ផ្នែកដំបូងចោល (ដោយសារលើសកម្រិត 4096 អក្សរ)។\n\n"
+                    "💡 **ដំណោះស្រាយល្អបំផុត**៖ សូមរក្សាទុកអត្ថបទ SRT នោះជា **File (.srt)** រួចផ្ញើជា File នោះមកកាន់ Bot វិញ ដើម្បីកុំឱ្យបាត់បង់ផ្នែកដំបូងៗបាទ។",
+                    parse_mode="Markdown"
+                )
+                
         if not user_data[user_id]["video"]:
             await update.message.reply_text("✅ ទទួលបានអត្ថបទ SRT រួចរាល់! សូមផ្ញើ File វីដេអូ (.mp4) មកបន្តទៀត។")
             return
