@@ -1001,10 +1001,10 @@ async def process_video_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
         
         # Check video duration
         video_duration = get_video_duration(video_path)
-        if video_duration > 300:
+        if video_duration > 600:
             if os.path.exists(video_path):
                 os.remove(video_path)
-            await status_msg.edit_text("⚠️ វីដេអូរបស់បងមានប្រវែងលើសពី ៥ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ៥ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
+            await status_msg.edit_text("⚠️ វីដេអូរបស់បងមានប្រវែងលើសពី ១០ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ១០ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
             return
             
         user_data[user_id]["video"] = video_path
@@ -1158,12 +1158,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         download_success = await asyncio.to_thread(download_kuaishou_video, url, video_path)
         
         if download_success:
-            # Check video duration
+            # Check video duration (increased to 10 minutes / 600 seconds)
             video_duration = get_video_duration(video_path)
-            if video_duration > 300:
+            if video_duration > 600:
                 if os.path.exists(video_path):
                     os.remove(video_path)
-                await status_msg.edit_text("⚠️ វីដេអូនៅក្នុង Link របស់បងមានប្រវែងលើសពី ៥ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ៥ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
+                await status_msg.edit_text("⚠️ វីដេអូនៅក្នុង Link របស់បងមានប្រវែងលើសពី ១០ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ១០ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
                 return
                 
             user_data[user_id]["video"] = video_path
