@@ -1,28 +1,22 @@
 import os
-import sys
+import builtins
 
-# Custom Tee logger to capture stdout and stderr for remote debugging
-class Tee(object):
-    def __init__(self, name, mode):
-        self.file = open(name, mode, encoding='utf-8', errors='replace')
-        self.stdout = sys.stdout
-        self.stderr = sys.stderr
-        sys.stdout = self
-        sys.stderr = self
-    def __del__(self):
-        sys.stdout = self.stdout
-        sys.stderr = self.stderr
-        self.file.close()
-    def write(self, data):
-        self.file.write(data)
-        self.stdout.write(data)
-        self.file.flush()
-    def flush(self):
-        self.file.flush()
-        self.stdout.flush()
-
-# Start logging stdout/stderr to a file
-sys_logger = Tee("bot_output.log", "w")
+# Safely log print statements for remote diagnostics
+_original_print = builtins.print
+def custom_print(*args, **kwargs):
+    _original_print(*args, **kwargs)
+    try:
+        import os
+        log_file = "bot_output.log"
+        # If log file is larger than 1MB, clear it
+        if os.path.exists(log_file) and os.path.getsize(log_file) > 1024 * 1024:
+            with open(log_file, "w", encoding="utf-8") as f:
+                f.write("[LOG ROTATED]\n")
+        with open(log_file, "a", encoding="utf-8", errors="replace") as f:
+            f.write(" ".join(map(str, args)) + "\n")
+    except Exception:
+        pass
+builtins.print = custom_print
 
 # Limit threads to optimize memory and prevent OOM crashes on Render's 512MB RAM limit
 os.environ["OMP_NUM_THREADS"] = "1"
