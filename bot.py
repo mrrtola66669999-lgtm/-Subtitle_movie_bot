@@ -750,16 +750,20 @@ async def process_dubbing(user_id):
     os.makedirs(user_clips_dir, exist_ok=True)
     
     try:
-        # 2. Generate voices for each subtitle concurrently
+        # 2. Generate voices for each subtitle concurrently (skip empty lines)
         default_voice = user_data[user_id].get("default_voice", "female")
         tasks = []
         for i, sub in enumerate(subtitles):
             voice, clean_text = detect_voice_and_clean_text(sub['text'], default_voice=default_voice)
-            clip_path = os.path.join(user_clips_dir, f"clip_{i}.mp3")
-            sub['audio_path'] = clip_path
-            tasks.append(generate_voice_file(clean_text, voice, clip_path))
+            if clean_text.strip():
+                clip_path = os.path.join(user_clips_dir, f"clip_{i}.wav")
+                sub['audio_path'] = clip_path
+                tasks.append(generate_voice_file(clean_text, voice, clip_path))
+            else:
+                sub['audio_path'] = None
             
-        await asyncio.gather(*tasks)
+        if tasks:
+            await asyncio.gather(*tasks)
         
         # 3. Mix timeline using Pydub
         video_duration = get_video_duration(video_path)
@@ -803,9 +807,20 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
         default_voice = user_data[user_id].get("default_voice", "female")
         tasks = []
         
+        # Filter subtitles to only those with actual text for TTS generation
+        subtitles_to_generate = []
+        for i, sub in enumerate(subtitles):
+            voice, clean_text = detect_voice_and_clean_text(sub['text'], default_voice=default_voice)
+            sub['voice'] = voice
+            sub['clean_text'] = clean_text
+            if clean_text.strip():
+                subtitles_to_generate.append((i, sub))
+            else:
+                sub['audio_path'] = None
+
         # Progress tracking variables
         completed_tts = 0
-        total_tts = len(subtitles)
+        total_tts = len(subtitles_to_generate)
         last_percent = 0
         
         # Limit concurrent TTS connection requests to 3 to prevent Microsoft Bing rate limiting
@@ -821,7 +836,7 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
             completed_tts += 1
             if query and voice_label:
                 # Calculate progress from 5% to 70%
-                percent = 5 + int((completed_tts / total_tts) * 65)
+                percent = 5 + int((completed_tts / max(1, total_tts)) * 65)
                 # Only update Telegram message every 10% change to avoid rate limits
                 if percent >= last_percent + 10 or completed_tts == total_tts:
                     last_percent = percent
@@ -833,11 +848,9 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
                     except Exception:
                         pass
                         
-        for i, sub in enumerate(subtitles):
-            voice, clean_text = detect_voice_and_clean_text(sub['text'], default_voice=default_voice)
-            
+        for i, sub in subtitles_to_generate:
             # Calculate dynamic speech rate to prevent overlaps (target ~12 chars per second)
-            char_count = len(clean_text)
+            char_count = len(sub['clean_text'])
             duration_sec = (sub['end_ms'] - sub['start_ms']) / 1000.0
             rate = "+0%"
             if duration_sec > 0:
@@ -849,9 +862,10 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
                     
             clip_path = os.path.join(user_clips_dir, f"clip_{i}.wav")
             sub['audio_path'] = clip_path
-            tasks.append(generate_voice_with_progress(clean_text, voice, clip_path, rate))
+            tasks.append(generate_voice_with_progress(sub['clean_text'], sub['voice'], clip_path, rate))
             
-        await asyncio.gather(*tasks)
+        if tasks:
+            await asyncio.gather(*tasks)
         
         # Update progress to 80% for Mixing timeline stage
         if query and voice_label:
