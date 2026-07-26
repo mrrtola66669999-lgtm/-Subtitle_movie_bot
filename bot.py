@@ -520,10 +520,14 @@ def is_user_premium(telegram_id: int) -> bool:
         user = get_user(telegram_id)
     
     now = int(time.time())
-    # Support both old is_premium boolean and new premium_until timestamp for backward compatibility
-    if user.get("premium_until", 0) > now or user.get("is_premium", 0) == 1:
-        return True
-    return False
+    expiry = user.get("premium_until", 0)
+    if expiry is None:
+        expiry = 0
+        
+    if expiry > 0:
+        return expiry > now
+    
+    return user.get("is_premium", 0) == 1
 
 def get_premium_status_text(telegram_id: int) -> str:
     user = get_user(telegram_id)
@@ -536,11 +540,15 @@ def get_premium_status_text(telegram_id: int) -> str:
     if expiry is None:
         expiry = 0
     
-    if expiry > now:
-        dt_object = datetime.fromtimestamp(expiry)
-        expiry_str = dt_object.strftime("%d/%m/%Y %H:%M:%S")
-        return f"💎 **Premium Member** (ប្រើប្រាស់បានរហូតដល់៖ `{expiry_str}`)"
-    elif user.get("is_premium", 0) == 1:
+    if expiry > 0:
+        if expiry > now:
+            dt_object = datetime.fromtimestamp(expiry)
+            expiry_str = dt_object.strftime("%d/%m/%Y %H:%M:%S")
+            return f"💎 **Premium Member** (ប្រើប្រាស់បានរហូតដល់៖ `{expiry_str}`)"
+        else:
+            return "❌ **Normal User** (មិនទាន់មាន Premium - គម្រោងមុនបានផុតកំណត់)"
+            
+    if user.get("is_premium", 0) == 1:
         return "💎 **Premium Member** (ពេញជីវិត)"
     return "❌ **Normal User** (មិនទាន់មាន Premium)"
 
