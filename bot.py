@@ -141,7 +141,7 @@ def parse_srt_content(srt_content):
     return subtitles
 
 async def generate_voice_file(text, voice, output_path, rate="+0%"):
-    """Generates audio file using edge-tts with speed/rate support and automatic retry logic."""
+    """Generates audio file using edge-tts, converts to WAV to ensure native pydub support without ffmpeg dependencies."""
     if not text.strip():
         return False
         
@@ -149,16 +149,37 @@ async def generate_voice_file(text, voice, output_path, rate="+0%"):
     if voice == "km-KH-PharithNeural":
         voice = "km-KH-PisethNeural"
 
+    # Save to a temporary mp3 file first
+    temp_mp3 = output_path.replace(".wav", ".mp3")
+
     max_attempts = 3
     for attempt in range(1, max_attempts + 1):
         try:
             communicate = edge_tts.Communicate(text, voice, rate=rate)
-            await communicate.save(output_path)
-            # Verify file exists and has non-zero size
-            if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
-                return True
+            await communicate.save(temp_mp3)
+            # Verify temporary MP3 file exists and has non-zero size
+            if os.path.exists(temp_mp3) and os.path.getsize(temp_mp3) > 0:
+                # Convert temp MP3 to output WAV using FFmpeg subprocess directly
+                cmd = [
+                    "ffmpeg", "-y",
+                    "-i", temp_mp3,
+                    "-acodec", "pcm_s16le",
+                    "-ar", "24000",
+                    output_path
+                ]
+                subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                
+                # Cleanup temporary MP3
+                if os.path.exists(temp_mp3):
+                    os.remove(temp_mp3)
+                    
+                if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+                    return True
         except Exception as e:
             print(f"Attempt {attempt}/{max_attempts} failed to generate voice for '{text}': {e}")
+            if os.path.exists(temp_mp3):
+                try: os.remove(temp_mp3)
+                except Exception: pass
             if attempt < max_attempts:
                 await asyncio.sleep(1.5)  # Wait before retrying
                 
@@ -826,7 +847,7 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
                     if speedup > 50: speedup = 50  # Max 1.5x speedup to keep it natural
                     rate = f"+{speedup}%"
                     
-            clip_path = os.path.join(user_clips_dir, f"clip_{i}.mp3")
+            clip_path = os.path.join(user_clips_dir, f"clip_{i}.wav")
             sub['audio_path'] = clip_path
             tasks.append(generate_voice_with_progress(clean_text, voice, clip_path, rate))
             
