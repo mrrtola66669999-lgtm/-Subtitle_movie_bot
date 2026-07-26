@@ -1561,6 +1561,33 @@ global_application = None
 def read_root():
     return "Bot is running!"
 
+@app.get("/debug-files")
+def debug_files():
+    try:
+        import os
+        info = {
+            "DOWNLOAD_DIR_exists": os.path.exists(DOWNLOAD_DIR),
+            "DOWNLOAD_DIR_files": [],
+            "temp_files_exists": os.path.exists("temp_files"),
+            "temp_files_files": []
+        }
+        if os.path.exists(DOWNLOAD_DIR):
+            for f in os.listdir(DOWNLOAD_DIR):
+                path = os.path.join(DOWNLOAD_DIR, f)
+                if os.path.isfile(path):
+                    info["DOWNLOAD_DIR_files"].append(f"{f}: {os.path.getsize(path)} bytes")
+                elif os.path.isdir(path):
+                    clips_files = os.listdir(path)
+                    info["DOWNLOAD_DIR_files"].append(f"{f} (DIR): {len(clips_files)} files")
+        if os.path.exists("temp_files"):
+            for f in os.listdir("temp_files"):
+                path = os.path.join("temp_files", f)
+                if os.path.isfile(path):
+                    info["temp_files_files"].append(f"{f}: {os.path.getsize(path)} bytes")
+        return info
+    except Exception as e:
+        return {"error": str(e)}
+
 @app.post("/webhook/payment")
 async def payment_webhook(request: Request):
     import re
