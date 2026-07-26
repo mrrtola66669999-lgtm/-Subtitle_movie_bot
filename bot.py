@@ -141,20 +141,28 @@ def parse_srt_content(srt_content):
     return subtitles
 
 async def generate_voice_file(text, voice, output_path, rate="+0%"):
-    """Generates audio file using edge-tts with speed/rate support."""
+    """Generates audio file using edge-tts with speed/rate support and automatic retry logic."""
     if not text.strip():
         return False
-    try:
-        # Map requested Azure voice "km-KH-PharithNeural" to working Edge voice "km-KH-PisethNeural"
-        if voice == "km-KH-PharithNeural":
-            voice = "km-KH-PisethNeural"
-            
-        communicate = edge_tts.Communicate(text, voice, rate=rate)
-        await communicate.save(output_path)
-        return True
-    except Exception as e:
-        print(f"Error generating voice for '{text}': {e}")
-        return False
+        
+    # Map requested Azure voice "km-KH-PharithNeural" to working Edge voice "km-KH-PisethNeural"
+    if voice == "km-KH-PharithNeural":
+        voice = "km-KH-PisethNeural"
+
+    max_attempts = 3
+    for attempt in range(1, max_attempts + 1):
+        try:
+            communicate = edge_tts.Communicate(text, voice, rate=rate)
+            await communicate.save(output_path)
+            # Verify file exists and has non-zero size
+            if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+                return True
+        except Exception as e:
+            print(f"Attempt {attempt}/{max_attempts} failed to generate voice for '{text}': {e}")
+            if attempt < max_attempts:
+                await asyncio.sleep(1.5)  # Wait before retrying
+                
+    return False
 
 def get_video_duration(video_path):
     """Gets duration of video in seconds using ffprobe."""
@@ -779,9 +787,16 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
         total_tts = len(subtitles)
         last_percent = 0
         
+        # Limit concurrent TTS connection requests to 3 to prevent Microsoft Bing rate limiting
+        sem = asyncio.Semaphore(3)
+        
         async def generate_voice_with_progress(text, voice, path, rate="+0%"):
             nonlocal completed_tts, last_percent
-            await generate_voice_file(text, voice, path, rate=rate)
+            async with sem:
+                success = await generate_voice_file(text, voice, path, rate=rate)
+                if not success:
+                    raise Exception(f"ជំនាន់សំឡេងបរាជ័យលើអត្ថបទ៖ '{text}' (សូមព្យាយាមម្តងទៀត)")
+                    
             completed_tts += 1
             if query and voice_label:
                 # Calculate progress from 5% to 70%
