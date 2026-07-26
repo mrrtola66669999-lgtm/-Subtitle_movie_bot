@@ -1066,6 +1066,47 @@ def download_kuaishou_video(url, output_path):
         print(f"yt-dlp download failed: {safe_msg}")
         return False
 
+async def extract_and_send_original_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id, video_path):
+    """Extracts original audio track from video as MP3 and sends it to the user."""
+    status_msg = await update.message.reply_text("🎵 កំពុងទាញយកសំឡេង BGM ដើមចេញពីវីដេអូ ដើម្បីផ្ញើជូនបង...")
+    original_mp3_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_bgm.mp3")
+    try:
+        # Extract audio using FFmpeg
+        cmd = [
+            "ffmpeg", "-y",
+            "-i", video_path,
+            "-vn",
+            "-acodec", "libmp3lame",
+            "-qscale:a", "4",
+            original_mp3_path
+        ]
+        # Run ffmpeg synchronously in a separate thread
+        await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        
+        if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
+            await status_msg.delete()
+            time_str = datetime.now().strftime("%d-%m %H:%M")
+            audio_title = f"Original Audio ({time_str})"
+            
+            with open(original_mp3_path, 'rb') as f:
+                await context.bot.send_audio(
+                    chat_id=update.message.chat_id,
+                    audio=f,
+                    title=audio_title,
+                    performer="Original Video Audio",
+                    caption="🎵 **នេះជា File សំឡេងដើមនៃវីដេអូរបស់បង!**\n\n👉 បងអាចយកឯកសារ MP3 នេះទៅផ្ទុកឡើង (Upload) ក្នុង Gemini ដើម្បីសុំបង្កើតជា File SRT មកវិញបាទ។",
+                    write_timeout=300
+                )
+        else:
+            raise Exception("Generated MP3 file is empty.")
+    except Exception as e:
+        print(f"Error extracting original audio: {e}")
+        await status_msg.edit_text(f"❌ មិនអាចទាញយកសំឡេងដើមបានទេ៖ {e}")
+    finally:
+        if os.path.exists(original_mp3_path):
+            try: os.remove(original_mp3_path)
+            except Exception: pass
+
 async def process_video_file(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id, video_file, video_path):
     status_msg = await update.message.reply_text("📥 កំពុងទាញយកវីដេអូ... សូមរង់ចាំ")
     srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
@@ -1082,6 +1123,9 @@ async def process_video_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
             
         user_data[user_id]["video"] = video_path
         await status_msg.delete()
+        
+        # Send original audio MP3 immediately
+        await extract_and_send_original_audio(update, context, user_id, video_path)
         
         # Try to extract subtitles
         extracted_msg = await update.message.reply_text("🔍 កំពុងពិនិត្យស្វែងរក Subtitles នៅក្នុងវីដេអូ...")
@@ -1241,6 +1285,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 
             user_data[user_id]["video"] = video_path
             await status_msg.delete()
+            
+            # Send original audio MP3 immediately
+            await extract_and_send_original_audio(update, context, user_id, video_path)
             
             # Try to extract subtitles
             srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
