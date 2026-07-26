@@ -1635,6 +1635,48 @@ def debug_files():
     except Exception as e:
         return {"error": str(e)}
 
+@app.get("/test-pydub")
+async def test_pydub():
+    import traceback
+    results = {}
+    try:
+        # 1. Test voice generation & WAV conversion
+        text = "មក តោះពួកយើងបើបកា្វមួយមក!"
+        voice = "km-KH-PisethNeural"
+        test_wav_path = os.path.join(DOWNLOAD_DIR, "test_pydub_gen.wav")
+        
+        results["step_1_gen_started"] = True
+        success = await generate_voice_file(text, voice, test_wav_path)
+        results["step_1_gen_success"] = success
+        
+        if success and os.path.exists(test_wav_path):
+            results["step_1_file_size"] = os.path.getsize(test_wav_path)
+            
+            # 2. Test loading WAV file using Pydub
+            results["step_2_load_started"] = True
+            try:
+                clip = AudioSegment.from_file(test_wav_path)
+                results["step_2_load_success"] = True
+                results["step_2_duration_ms"] = len(clip)
+                results["step_2_channels"] = clip.channels
+                results["step_2_max_amplitude"] = clip.max
+            except Exception as load_err:
+                results["step_2_load_success"] = False
+                results["step_2_load_error"] = str(load_err)
+                results["step_2_load_traceback"] = traceback.format_exc()
+                
+            # Cleanup
+            if os.path.exists(test_wav_path):
+                os.remove(test_wav_path)
+        else:
+            results["step_1_error"] = "File not generated or empty"
+            
+    except Exception as e:
+        results["global_error"] = str(e)
+        results["global_traceback"] = traceback.format_exc()
+        
+    return results
+
 @app.post("/webhook/payment")
 async def payment_webhook(request: Request):
     import re
