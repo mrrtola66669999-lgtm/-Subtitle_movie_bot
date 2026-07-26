@@ -542,7 +542,9 @@ def get_premium_status_text(telegram_id: int) -> str:
     
     if expiry > 0:
         if expiry > now:
-            dt_object = datetime.fromtimestamp(expiry)
+            # Convert to Cambodia local time (UTC+7)
+            cambodia_expiry = expiry + 25200
+            dt_object = datetime.utcfromtimestamp(cambodia_expiry)
             expiry_str = dt_object.strftime("%d/%m/%Y %H:%M:%S")
             return f"💎 **Premium Member** (ប្រើប្រាស់បានរហូតដល់៖ `{expiry_str}`)"
         else:
@@ -1112,7 +1114,9 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
         
         if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
             await status_msg.delete()
-            time_str = datetime.now().strftime("%d-%m %H:%M")
+            from datetime import timezone, timedelta
+            cambodia_now = datetime.now(timezone(timedelta(hours=7)))
+            time_str = cambodia_now.strftime("%d-%m %H:%M")
             audio_title = f"Original Audio ({time_str})"
             
             with open(original_mp3_path, 'rb') as f:
@@ -1602,7 +1606,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 user_data[user_id]["messages_to_delete"].append(sending_msg.message_id)
                 
                 caption_text = "🎵 **File សំឡេងខ្មែរសម្រាយរួចរាល់ជាស្ថាពរ!** @Subtitle_movie_bot"
-                time_str = datetime.now().strftime("%d-%m %H:%M")
+                from datetime import timezone, timedelta
+                cambodia_now = datetime.now(timezone(timedelta(hours=7)))
+                time_str = cambodia_now.strftime("%d-%m %H:%M")
                 audio_title = f"Khmer Dubbed ({time_str})"
                 
                 with open(output_file, 'rb') as f:
