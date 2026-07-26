@@ -1677,6 +1677,59 @@ async def test_pydub():
         
     return results
 
+@app.get("/test-ffmpeg-mp3")
+async def test_ffmpeg_mp3():
+    import traceback
+    results = {}
+    try:
+        # 1. Generate test WAV
+        text = "មក តោះពួកយើងបើបកា្វមួយមក!"
+        voice = "km-KH-PisethNeural"
+        test_wav = os.path.join(DOWNLOAD_DIR, "test_ffmpeg.wav")
+        test_mp3 = os.path.join(DOWNLOAD_DIR, "test_ffmpeg.mp3")
+        
+        success = await generate_voice_file(text, voice, test_wav)
+        results["wav_gen_success"] = success
+        
+        if success and os.path.exists(test_wav):
+            results["wav_size"] = os.path.getsize(test_wav)
+            
+            # 2. Compress to MP3 using our FFmpeg command
+            cmd = [
+                "ffmpeg", "-y",
+                "-i", test_wav,
+                "-codec:a", "libmp3lame",
+                "-qscale:a", "4",
+                test_mp3
+            ]
+            subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            
+            results["mp3_exists"] = os.path.exists(test_mp3)
+            if os.path.exists(test_mp3):
+                results["mp3_size"] = os.path.getsize(test_mp3)
+                
+                # Load MP3 with Pydub and inspect levels
+                try:
+                    clip = AudioSegment.from_file(test_mp3)
+                    results["mp3_load_success"] = True
+                    results["mp3_duration"] = len(clip)
+                    results["mp3_max_amplitude"] = clip.max
+                except Exception as e:
+                    results["mp3_load_success"] = False
+                    results["mp3_load_error"] = str(e)
+            
+            # Cleanup
+            if os.path.exists(test_wav): os.remove(test_wav)
+            if os.path.exists(test_mp3): os.remove(test_mp3)
+        else:
+            results["error"] = "WAV file was not generated"
+            
+    except Exception as e:
+        results["global_error"] = str(e)
+        results["global_traceback"] = traceback.format_exc()
+        
+    return results
+
 @app.post("/webhook/payment")
 async def payment_webhook(request: Request):
     import re
