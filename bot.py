@@ -200,8 +200,10 @@ def get_video_duration(video_path):
 
 def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path, user_id, keep_bgm=True):
     """Mixes synthesized Khmer voice (100% volume) with original audio (ducked to 15% volume during speech, 100% during silence)."""
-    duration_ms = int(video_duration * 1000)
+    # Sort subtitles chronologically to guarantee correct next-clip overlap checking
+    subtitles = sorted(subtitles, key=lambda s: s['start_ms'])
     
+    duration_ms = int(video_duration * 1000)
     if subtitles:
         max_end = max(sub['end_ms'] for sub in subtitles)
         duration_ms = max(duration_ms, max_end + 1000)
@@ -217,17 +219,19 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
         if audio_path and os.path.exists(audio_path):
             try:
                 clip = AudioSegment.from_file(audio_path)
-                
-                # Prevent overlapping the next speaker's start time by cropping the clip
                 start_pos = sub['start_ms']
-                end_pos = sub['end_ms']
                 
-                max_duration = end_pos - start_pos
+                # Determine max allowed duration (prevent overlapping next speaker)
                 if idx < len(subtitles) - 1:
                     next_start = subtitles[idx + 1]['start_ms']
-                    if next_start > start_pos:
-                        max_duration = min(max_duration, next_start - start_pos)
-                        
+                    max_duration = next_start - start_pos
+                else:
+                    max_duration = duration_ms - start_pos
+                
+                # Allow a 1.5s cushion for the voice to play naturally without being cut off early
+                sub_duration = sub['end_ms'] - start_pos
+                max_duration = min(max_duration, sub_duration + 1500)
+                
                 if len(clip) > max_duration:
                     clip = clip[:max_duration]
                     
@@ -756,9 +760,24 @@ async def process_dubbing(user_id):
         for i, sub in enumerate(subtitles):
             voice, clean_text = detect_voice_and_clean_text(sub['text'], default_voice=default_voice)
             if clean_text.strip():
+                # Calculate dynamic speech rate based on actual edge-tts speed measurements
+                char_count = len(clean_text)
+                target_dur_ms = sub['end_ms'] - sub['start_ms']
+                
+                # Natural Edge-TTS Khmer rate is ~11 characters per second
+                estimated_natural_dur_ms = (char_count / 11.0) * 1000
+                
+                rate = "+0%"
+                if target_dur_ms > 0 and estimated_natural_dur_ms > target_dur_ms:
+                    ratio = estimated_natural_dur_ms / target_dur_ms
+                    speedup_pct = int((ratio - 1.0) * 100)
+                    speedup_pct = min(100, speedup_pct)  # Cap at +100% (2.0x speed)
+                    if speedup_pct > 0:
+                        rate = f"+{speedup_pct}%"
+                        
                 clip_path = os.path.join(user_clips_dir, f"clip_{i}.wav")
                 sub['audio_path'] = clip_path
-                tasks.append(generate_voice_file(clean_text, voice, clip_path))
+                tasks.append(generate_voice_file(clean_text, voice, clip_path, rate))
             else:
                 sub['audio_path'] = None
             
@@ -849,16 +868,20 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
                         pass
                         
         for i, sub in subtitles_to_generate:
-            # Calculate dynamic speech rate to prevent overlaps (target ~12 chars per second)
+            # Calculate dynamic speech rate based on actual edge-tts speed measurements
             char_count = len(sub['clean_text'])
-            duration_sec = (sub['end_ms'] - sub['start_ms']) / 1000.0
+            target_dur_ms = sub['end_ms'] - sub['start_ms']
+            
+            # Natural Edge-TTS Khmer rate is ~11 characters per second
+            estimated_natural_dur_ms = (char_count / 11.0) * 1000
+            
             rate = "+0%"
-            if duration_sec > 0:
-                char_per_sec = char_count / duration_sec
-                if char_per_sec > 12:
-                    speedup = int((char_per_sec / 12 - 1.0) * 100)
-                    if speedup > 50: speedup = 50  # Max 1.5x speedup to keep it natural
-                    rate = f"+{speedup}%"
+            if target_dur_ms > 0 and estimated_natural_dur_ms > target_dur_ms:
+                ratio = estimated_natural_dur_ms / target_dur_ms
+                speedup_pct = int((ratio - 1.0) * 100)
+                speedup_pct = min(100, speedup_pct)  # Cap at +100% (2.0x speed)
+                if speedup_pct > 0:
+                    rate = f"+{speedup_pct}%"
                     
             clip_path = os.path.join(user_clips_dir, f"clip_{i}.wav")
             sub['audio_path'] = clip_path
