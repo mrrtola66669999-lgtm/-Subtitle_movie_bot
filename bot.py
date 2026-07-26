@@ -1,4 +1,29 @@
 import os
+import sys
+
+# Custom Tee logger to capture stdout and stderr for remote debugging
+class Tee(object):
+    def __init__(self, name, mode):
+        self.file = open(name, mode, encoding='utf-8', errors='replace')
+        self.stdout = sys.stdout
+        self.stderr = sys.stderr
+        sys.stdout = self
+        sys.stderr = self
+    def __del__(self):
+        sys.stdout = self.stdout
+        sys.stderr = self.stderr
+        self.file.close()
+    def write(self, data):
+        self.file.write(data)
+        self.stdout.write(data)
+        self.file.flush()
+    def flush(self):
+        self.file.flush()
+        self.stdout.flush()
+
+# Start logging stdout/stderr to a file
+sys_logger = Tee("bot_output.log", "w")
+
 # Limit threads to optimize memory and prevent OOM crashes on Render's 512MB RAM limit
 os.environ["OMP_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
@@ -1743,6 +1768,21 @@ async def test_ffmpeg_mp3():
         results["global_traceback"] = traceback.format_exc()
         
     return results
+
+@app.get("/debug-logs")
+def debug_logs():
+    try:
+        import os
+        if os.path.exists("bot_output.log"):
+            with open("bot_output.log", "r", encoding="utf-8", errors="replace") as f:
+                f.seek(0, 2)
+                size = f.tell()
+                # Read last 10KB of logs
+                f.seek(max(0, size - 10000))
+                return {"logs": f.read()}
+        return {"logs": "Log file not found."}
+    except Exception as e:
+        return {"error": str(e)}
 
 @app.post("/webhook/payment")
 async def payment_webhook(request: Request):
