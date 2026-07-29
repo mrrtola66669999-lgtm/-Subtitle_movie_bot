@@ -1718,8 +1718,13 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             else:
                 raise Exception("Empty SRT output from Gemini")
         except Exception as gemini_err:
-            print(f"Gemini transcription failed: {gemini_err}")
-            await transcribe_msg.edit_text(f"⚠️ ការបង្កើត SRT ដោយស្វ័យប្រវត្តតាមរយៈ Gemini បរាជ័យ៖ {gemini_err}\n\n👉 សូមបងផ្ញើ File SRT មកដោយដៃវិញបាទ។")
+            import traceback
+            print("Gemini transcription failed:")
+            print(traceback.format_exc())
+            clean_err = str(gemini_err).strip()
+            if not clean_err:
+                clean_err = "ប្រព័ន្ធមិនអាចភ្ជាប់ទៅកាន់ Google Cloud បានទេ (Timeout)។ សូមព្យាយាមចុចម្ដងទៀត។"
+            await transcribe_msg.edit_text(f"⚠️ ការបង្កើត SRT ដោយស្វ័យប្រវត្តតាមរយៈ Gemini បរាជ័យ៖ {clean_err}\n\n👉 សូមបងផ្ញើ File SRT មកដោយដៃវិញបាទ។")
             return
 
     # PAYMENT HANDLERS
