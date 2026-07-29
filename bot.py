@@ -1119,8 +1119,8 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
     """Uploads the MP3 to Google Gemini API and requests a translated SRT with (ប្រុស)/(ស្រី) tags."""
     import google.generativeai as genai
     
-    # Configure API and strip any accidental whitespace/newlines
-    genai.configure(api_key=api_key.strip())
+    # Configure API and strip any accidental whitespace/newlines/quotes
+    genai.configure(api_key=api_key.strip().strip('"').strip("'"))
     
     # Upload the file to Gemini API
     print(f"Uploading {mp3_path} to Gemini API...")
@@ -2109,7 +2109,7 @@ def main():
     from telegram.request import HTTPXRequest
     request_client = HTTPXRequest(connect_timeout=60, read_timeout=300, write_timeout=300)
     
-    print("Starting Telegram Movie Subtitle Dubbing Bot...")
+    print("Starting Telegram Movie Subtitle Dubbing Bot [v1.2-gemini3.5]...")
     application = Application.builder().token(BOT_TOKEN).request(request_client).post_init(post_init).build()
     global_application = application
     
