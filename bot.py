@@ -1608,12 +1608,58 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 
         transcribe_msg = await query.message.reply_text(
             "🎙️ **កំពុងដំណើរការ AI Google Gemini...**\n"
-            "កំពុងស្ដាប់យល់ន័យ បកប្រែភាសាចិនមកខ្មែរ និងបែងចែកសំឡេងប្រុស/ស្រីដោយស្វ័យប្រវត្ត... សូមរង់ចាំ (អាចប្រើពេលប្រហែល ៣០ វិនាទី)"
+            "កំពុងស្ដាប់យល់ន័យ បកប្រែភាសាចិនមកខ្មែរ\n"
+            "និងបែងចែកសំឡេងប្រុស/ស្រីដោយស្វ័យប្រវត្ត...\n\n"
+            "▓▓▓ [░░░░░░░░░░] 0% រង់ចាំ...\n\n"
+            "👉 អាចប្រើពេលប្រហែល ៣០ វិនាទីបាទ",
+            parse_mode="Markdown"
         )
+        
+        # Start the transcription task
+        transcribe_task = asyncio.create_task(transcribe_audio_to_srt(original_mp3_path, gemini_key))
+        
+        # Progress bar updater task
+        async def update_progress():
+            percentages = [10, 25, 40, 55, 70, 80, 90, 95, 99]
+            for i, pct in enumerate(percentages):
+                if transcribe_task.done():
+                    break
+                filled = i + 1
+                bar = "█" * filled + "░" * (10 - filled)
+                progress_text = (
+                    "🎙️ **កំពុងដំណើរការ AI Google Gemini...**\n"
+                    "កំពុងស្ដាប់យល់ន័យ បកប្រែភាសាចិនមកខ្មែរ\n"
+                    "និងបែងចែកសំឡេងប្រុស/ស្រីដោយស្វ័យប្រវត្ត...\n\n"
+                    f"▓▓▓ [{bar}] {pct}% រង់ចាំ...\n\n"
+                    "👉 អាចប្រើពេលប្រហែល ៣០ វិនាទីបាទ"
+                )
+                try:
+                    await transcribe_msg.edit_text(progress_text, parse_mode="Markdown")
+                except Exception:
+                    pass
+                await asyncio.sleep(2.5)
+                
+        update_task = asyncio.create_task(update_progress())
+        
         try:
-            srt_text = await transcribe_audio_to_srt(original_mp3_path, gemini_key)
+            srt_text = await transcribe_task
+            update_task.cancel()  # Stop updater immediately
             if srt_text and len(srt_text.strip()) > 0:
                 user_data[user_id]["srt_text"] = srt_text
+                
+                # Show 100% completed state briefly before delete
+                final_bar = "█" * 10
+                final_text = (
+                    "🎙️ **កំពុងដំណើរការ AI Google Gemini...**\n"
+                    "កំពុងស្ដាប់យល់ន័យ បកប្រែភាសាចិនមកខ្មែរ\n"
+                    "និងបែងចែកសំឡេងប្រុស/ស្រីដោយស្វ័យប្រវត្ត...\n\n"
+                    f"▓▓▓ [{final_bar}] 100% ជោគជ័យ!"
+                )
+                try:
+                    await transcribe_msg.edit_text(final_text, parse_mode="Markdown")
+                    await asyncio.sleep(1.0)
+                except Exception:
+                    pass
                 await transcribe_msg.delete()
                 
                 auto_srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_auto_generated.srt")
