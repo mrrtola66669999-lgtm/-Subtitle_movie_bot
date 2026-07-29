@@ -1119,8 +1119,8 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
     """Uploads the MP3 to Google Gemini API and requests a translated SRT with (ប្រុស)/(ស្រី) tags."""
     import google.generativeai as genai
     
-    # Configure API
-    genai.configure(api_key=api_key)
+    # Configure API and strip any accidental whitespace/newlines
+    genai.configure(api_key=api_key.strip())
     
     # Upload the file to Gemini API
     print(f"Uploading {mp3_path} to Gemini API...")
