@@ -1377,7 +1377,10 @@ async def process_video_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Processes incoming messages (videos, documents, SRT text)."""
+    """Processes incoming messages (videos, documents, SRT text) and deletes unrelated messages."""
+    if not update.message:
+        return
+        
     # Exclude commands like /start
     if update.message.text and update.message.text.startswith('/'):
         return
@@ -1398,8 +1401,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user_id not in user_data:
         user_data[user_id] = {"video": None, "srt_text": None, "messages_to_delete": []}
 
+    matched = False
+
     # 1. Video upload
     if update.message.video:
+        matched = True
         try:
             video_file = await update.message.video.get_file()
         except Exception as e:
@@ -1426,6 +1432,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         # If it is an SRT file
         if file_name.endswith('.srt') or mime_type == "application/x-subrip" or "srt" in mime_type:
+            matched = True
             srt_file = await doc.get_file()
             srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}.srt")
             
@@ -1459,6 +1466,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 
         # If it is a Video file sent as document
         elif file_name.endswith('.mp4') or mime_type.startswith('video/'):
+            matched = True
             try:
                 video_file = await doc.get_file()
             except Exception as e:
@@ -1479,6 +1487,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # 3. Kuaishou video URL
     elif update.message.text and ("kuaishou.com" in update.message.text.lower() or "kwaixiaodian.com" in update.message.text.lower()):
+        matched = True
         # Extract only the HTTP/HTTPS URL to avoid sharing descriptions crashing yt-dlp
         url_match = re.search(r'(https?://[^\s"]+)', update.message.text)
         url = url_match.group(1) if url_match else update.message.text.strip()
@@ -1518,6 +1527,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # 4. Direct SRT text copy-paste
     elif update.message.text and "-->" in update.message.text:
+        matched = True
         user_data[user_id]["srt_text"] = update.message.text
         user_data[user_id]["srt_message_id"] = update.message.message_id
         
@@ -1537,6 +1547,30 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not user_data[user_id]["video"]:
             await update.message.reply_text("✅ ទទួលបានអត្ថបទ SRT រួចរាល់! សូមផ្ញើ File វីដេអូ (.mp4) មកបន្តទៀត។")
             return
+
+    # 5. Delete unrelated messages automatically
+    if not matched:
+        try:
+            await update.message.delete()
+        except Exception:
+            pass
+            
+        try:
+            warn_msg = await update.message.reply_text(
+                "⚠️ **សូមផ្ញើតែលីងវីដេអូ ឬឯកសារ SRT ប៉ុណ្ណោះបាទ!**\n"
+                "(សារដែលគ្មានប្រយោជន៍ត្រូវបានលុបចេញពីប្រអប់សារដោយស្វ័យប្រវត្ត)",
+                parse_mode="Markdown"
+            )
+            async def delete_warning_after():
+                await asyncio.sleep(4)
+                try:
+                    await warn_msg.delete()
+                except Exception:
+                    pass
+            asyncio.create_task(delete_warning_after())
+        except Exception:
+            pass
+        return
 
     # If both files/data are present, ask for default voice preference
     if user_data[user_id]["video"] and user_data[user_id]["srt_text"]:
