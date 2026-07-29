@@ -1219,22 +1219,49 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
             
             headers = {"Content-Type": "application/json"}
             print("Requesting transcription & translation via REST...")
-            async with session.post(generate_url, headers=headers, json=payload) as resp:
-                gen_text = await resp.text()
-                if resp.status != 200:
-                    raise Exception(f"Content generation failed (Status {resp.status}): {gen_text}")
-                gen_json = json.loads(gen_text)
-                srt_text = gen_json["candidates"][0]["content"]["parts"][0]["text"]
+            
+            # Retry loop for 503 temporary demand spikes
+            gen_text = ""
+            success = False
+            for attempt in range(4):
+                async with session.post(generate_url, headers=headers, json=payload) as resp:
+                    gen_text = await resp.text()
+                    if resp.status == 200:
+                        success = True
+                        break
+                    elif resp.status == 503 and attempt < 3:
+                        print(f"Gemini 3.5 returned 503 (High Demand). Retrying in 3 seconds... (Attempt {attempt+1}/4)")
+                        await asyncio.sleep(3)
+            
+            # Fallback to gemini-flash-latest if gemini-3.5-flash keeps failing with 503
+            if not success:
+                fallback_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={clean_key}"
+                print("Falling back to gemini-flash-latest...")
+                for attempt in range(3):
+                    async with session.post(fallback_url, headers=headers, json=payload) as resp:
+                        gen_text = await resp.text()
+                        if resp.status == 200:
+                            success = True
+                            break
+                        elif resp.status == 503 and attempt < 2:
+                            print(f"Gemini latest returned 503. Retrying in 3 seconds... (Attempt {attempt+1}/3)")
+                            await asyncio.sleep(3)
+                            
+            if not success:
+                raise Exception(f"Content generation failed after retries: {gen_text}")
                 
-                # Clean markdown code blocks if any
-                if srt_text.strip().startswith("```"):
-                    lines = srt_text.strip().split("\n")
-                    if lines[0].startswith("```"):
-                        lines = lines[1:]
-                    if lines[-1].startswith("```"):
-                        lines = lines[:-1]
-                    srt_text = "\n".join(lines)
-                return srt_text.strip()
+            gen_json = json.loads(gen_text)
+            srt_text = gen_json["candidates"][0]["content"]["parts"][0]["text"]
+            
+            # Clean markdown code blocks if any
+            if srt_text.strip().startswith("```"):
+                lines = srt_text.strip().split("\n")
+                if lines[0].startswith("```"):
+                    lines = lines[1:]
+                if lines[-1].startswith("```"):
+                    lines = lines[:-1]
+                srt_text = "\n".join(lines)
+            return srt_text.strip()
                 
         finally:
             # 5. Delete file to clean up
