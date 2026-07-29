@@ -1074,7 +1074,7 @@ def download_kuaishou_video(url, output_path):
     cmd = [
         "yt-dlp",
         "-o", output_path,
-        "-f", "best[height<=720][ext=mp4]/best[ext=mp4]/best", # Download 720p HD resolution to ensure crystal clear quality and correct aspect ratio
+        "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best", # Download best HD quality MP4 video
         url
     ]
     try:
@@ -1319,6 +1319,27 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             
             # Send original audio MP3 immediately
             await extract_and_send_original_audio(update, context, user_id, video_path)
+            
+            # Send the original video back to the user with best quality
+            sending_video_msg = await update.message.reply_text("🎬 កំពុងផ្ញើឯកសារវីដេអូច្បាស់កម្រិតដើមជូនបង...")
+            try:
+                # Check video size
+                video_size = os.path.getsize(video_path)
+                if video_size <= 50 * 1024 * 1024:  # Under 50MB
+                    with open(video_path, 'rb') as f:
+                        await context.bot.send_video(
+                            chat_id=update.message.chat_id,
+                            video=f,
+                            caption="🎬 **នេះជាវីដេអូកម្រិតច្បាស់ដើមរបស់បង!**",
+                            supports_streaming=True,
+                            write_timeout=300
+                        )
+                    await sending_video_msg.delete()
+                else:
+                    await sending_video_msg.edit_text("⚠️ វីដេអូនេះមានទំហំធំជាង 50MB (ដែនកំណត់របស់ Telegram) ដូចនេះមិនអាចផ្ញើត្រឡប់ទៅវិញបានទេ ប៉ុន្តែបងនៅតែអាចប្រើសម្រាប់ Dubbing បានបាទ។")
+            except Exception as send_err:
+                print(f"Error sending downloaded video: {send_err}")
+                await sending_video_msg.edit_text(f"⚠️ មិនអាចផ្ញើឯកសារវីដេអូត្រឡប់ទៅវិញបានទេ៖ {send_err}")
             
             # Try to extract subtitles
             srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
