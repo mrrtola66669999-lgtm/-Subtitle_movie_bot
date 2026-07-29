@@ -1146,8 +1146,8 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
             "5. Return ONLY the raw valid SRT text. Do not wrap it in markdown code blocks like ```srt or ```. Start immediately with '1'."
         )
         
-        # Use gemini-1.5-flash for speed and cost-effectiveness (supports audio inputs up to 1048576 tokens)
-        model = genai.GenerativeModel("gemini-1.5-flash")
+        # Use gemini-3.5-flash for speed and cost-effectiveness (supports audio inputs up to 1048576 tokens)
+        model = genai.GenerativeModel("gemini-3.5-flash")
         
         print("Requesting transcription and translation from Gemini model...")
         response = await asyncio.to_thread(
