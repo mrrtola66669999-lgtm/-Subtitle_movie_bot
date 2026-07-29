@@ -846,6 +846,9 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
     subtitles = parse_srt_content(srt_content)
     if not subtitles:
         raise Exception("មិនអាចស្វែងរក timing ឬ text ក្នុង File/Text SRT បានទេ។")
+    
+    # Sort subtitles chronologically to guarantee correct lookahead indexing
+    subtitles = sorted(subtitles, key=lambda s: s['start_ms'])
         
     user_clips_dir = os.path.join(DOWNLOAD_DIR, f"{user_id}_clips")
     os.makedirs(user_clips_dir, exist_ok=True)
@@ -896,17 +899,26 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
                     except Exception:
                         pass
                         
-        for i, sub in subtitles_to_generate:
+        for idx, (i, sub) in enumerate(subtitles_to_generate):
             # Calculate dynamic speech rate based on actual edge-tts speed measurements
             char_count = len(sub['clean_text'])
-            target_dur_ms = sub['end_ms'] - sub['start_ms']
+            strict_dur_ms = sub['end_ms'] - sub['start_ms']
             
-            # Natural Edge-TTS Khmer rate is ~11 characters per second
-            estimated_natural_dur_ms = (char_count / 11.0) * 1000
+            # Determine maximum allowed duration using lookahead cushion (up to 1.5 seconds)
+            cushion_dur_ms = strict_dur_ms
+            if i < len(subtitles) - 1:
+                next_start = subtitles[i + 1]['start_ms']
+                max_allowed_gap = next_start - sub['start_ms']
+                cushion_dur_ms = min(max_allowed_gap, strict_dur_ms + 1500)
+            else:
+                cushion_dur_ms = strict_dur_ms + 2000
+                
+            # Natural Edge-TTS Khmer rate is ~12.2 characters per second
+            estimated_natural_dur_ms = (char_count / 12.2) * 1000
             
             rate = "+0%"
-            if target_dur_ms > 0 and estimated_natural_dur_ms > target_dur_ms:
-                ratio = estimated_natural_dur_ms / target_dur_ms
+            if cushion_dur_ms > 0 and estimated_natural_dur_ms > cushion_dur_ms:
+                ratio = estimated_natural_dur_ms / cushion_dur_ms
                 speedup_pct = int((ratio - 1.0) * 100)
                 speedup_pct = min(100, speedup_pct)  # Cap at +100% (2.0x speed)
                 if speedup_pct > 0:
