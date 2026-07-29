@@ -1107,6 +1107,66 @@ def download_kuaishou_video(url, output_path):
         print(f"yt-dlp download failed: {safe_msg}")
         return False
 
+async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
+    """Uploads the MP3 to Google Gemini API and requests a translated SRT with (ប្រុស)/(ស្រី) tags."""
+    import google.generativeai as genai
+    
+    # Configure API
+    genai.configure(api_key=api_key)
+    
+    # Upload the file to Gemini API
+    print(f"Uploading {mp3_path} to Gemini API...")
+    audio_file = await asyncio.to_thread(genai.upload_file, path=mp3_path)
+    print(f"File uploaded. Name: {audio_file.name}")
+    
+    try:
+        # Prompt to transcribe, translate, detect gender, and format as SRT
+        prompt = (
+            "You are an expert audio subtitler and translator.\n"
+            "Please listen to the attached audio file (which contains Chinese dialogue).\n"
+            "1. Transcribe the dialogue and translate it accurately into Khmer.\n"
+            "2. Detect the gender of the speaker for each dialogue block: Male or Female.\n"
+            "3. Format the final output strictly as a valid SubRip (.srt) subtitle file.\n"
+            "4. For each subtitle block, prepend '(ប្រុស) ' if the speaker is Male, or '(ស្រី) ' if the speaker is Female to the Khmer text.\n"
+            "   Example format:\n"
+            "   1\n"
+            "   00:00:01,230 --> 00:00:03,500\n"
+            "   (ស្រី) សួស្តីបងប្រុស!\n\n"
+            "   2\n"
+            "   00:00:03,600 --> 00:00:05,800\n"
+            "   (ប្រុស) បាទ សួស្តី តើមានការអីមែនទេ?\n\n"
+            "5. Return ONLY the raw valid SRT text. Do not wrap it in markdown code blocks like ```srt or ```. Start immediately with '1'."
+        )
+        
+        # Use gemini-1.5-flash for speed and cost-effectiveness (supports audio inputs up to 1048576 tokens)
+        model = genai.GenerativeModel("gemini-1.5-flash")
+        
+        print("Requesting transcription and translation from Gemini model...")
+        response = await asyncio.to_thread(
+            model.generate_content,
+            [audio_file, prompt]
+        )
+        
+        srt_text = response.text
+        # Clean markdown code blocks if any
+        if srt_text.strip().startswith("```"):
+            lines = srt_text.strip().split("\n")
+            if lines[0].startswith("```"):
+                lines = lines[1:]
+            if lines[-1].startswith("```"):
+                lines = lines[:-1]
+            srt_text = "\n".join(lines)
+            
+        return srt_text.strip()
+        
+    finally:
+        # Delete file from Gemini storage to clean up
+        print("Cleaning up file from Gemini API storage...")
+        try:
+            await asyncio.to_thread(audio_file.delete)
+        except Exception as e:
+            print(f"Failed to delete file from Gemini storage: {e}")
+
 async def extract_and_send_original_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id, video_path):
     """Extracts original audio track from video as MP3 and sends it to the user."""
     status_msg = await update.message.reply_text("🎵 កំពុងទាញយកសំឡេង BGM ដើមចេញពីវីដេអូ ដើម្បីផ្ញើជូនបង...")
@@ -1345,11 +1405,54 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     os.remove(srt_path)
             
             if not user_data[user_id]["srt_text"]:
-                no_sub_msg = await update.message.reply_text("✅ ទទួលបានវីដេអូពី Kuaishou រួចរាល់ហើយ! សូមផ្ញើ File SRT ឬ អត្ថបទ SRT មកបន្តទៀត ដើម្បីចាប់ផ្តើម Dubbing បាទ។")
-                if "messages_to_delete" not in user_data[user_id]:
-                    user_data[user_id]["messages_to_delete"] = []
-                user_data[user_id]["messages_to_delete"].append(no_sub_msg.message_id)
-                return
+                gemini_key = os.getenv("GEMINI_API_KEY")
+                if gemini_key:
+                    original_mp3_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_bgm.mp3")
+                    if os.path.exists(original_mp3_path):
+                        transcribe_msg = await update.message.reply_text(
+                            "🎙️ **រកឃើញ Gemini API Key!**\n"
+                            "កំពុងដំណើរការ AI ដើម្បីស្ដាប់យល់ន័យ និងបង្កើត Subtitle SRT ខ្មែរដោយស្វ័យប្រវត្ត (រួមទាំងបែងចែកសំឡេងប្រុស/ស្រី)..."
+                        )
+                        try:
+                            srt_text = await transcribe_audio_to_srt(original_mp3_path, gemini_key)
+                            if srt_text and len(srt_text.strip()) > 0:
+                                user_data[user_id]["srt_text"] = srt_text
+                                await transcribe_msg.delete()
+                                
+                                # Send the generated SRT file to the user for reference/verification
+                                auto_srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_auto_generated.srt")
+                                with open(auto_srt_path, "w", encoding="utf-8") as srt_file:
+                                    srt_file.write(srt_text)
+                                    
+                                with open(auto_srt_path, "rb") as srt_file:
+                                    await context.bot.send_document(
+                                        chat_id=update.message.chat_id,
+                                        document=srt_file,
+                                        filename=f"auto_subtitles_{user_id}.srt",
+                                        caption="📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**"
+                                    )
+                                if os.path.exists(auto_srt_path):
+                                    os.remove(auto_srt_path)
+                            else:
+                                raise Exception("Empty SRT output from Gemini")
+                        except Exception as gemini_err:
+                            print(f"Gemini transcription failed: {gemini_err}")
+                            await transcribe_msg.edit_text(f"⚠️ ការបង្កើត SRT ដោយស្វ័យប្រវត្តតាមរយៈ Gemini បរាជ័យ៖ {gemini_err}\n\n👉 សូមបងផ្ញើ File SRT មកដោយដៃវិញបាទ។")
+                            no_sub_msg = await update.message.reply_text("✅ ទទួលបានវីដេអូពី Kuaishou រួចរាល់ហើយ! សូមផ្ញើ File SRT ឬ អត្ថបទ SRT មកបន្តទៀត ដើម្បីចាប់ផ្តើម Dubbing បាទ។")
+                            if "messages_to_delete" not in user_data[user_id]:
+                                user_data[user_id]["messages_to_delete"] = []
+                            user_data[user_id]["messages_to_delete"].append(no_sub_msg.message_id)
+                            return
+                else:
+                    no_sub_msg = await update.message.reply_text(
+                        "✅ ទទួលបានវីដេអូពី Kuaishou រួចរាល់ហើយ!\n\n"
+                        "👉 សូមផ្ញើ File SRT ឬ អត្ថបទ SRT មកបន្តទៀត ដើម្បីចាប់ផ្តើម Dubbing បាទ។\n\n"
+                        "💡 *គន្លឹះ*៖ បងអាចកំណត់ `GEMINI_API_KEY` ក្នុង System Environment ដើម្បីឱ្យ Bot បង្កើត SRT និងចំណាំសំឡេងប្រុស/ស្រីដោយស្វ័យប្រវត្តភ្លាមៗបាទ!"
+                    )
+                    if "messages_to_delete" not in user_data[user_id]:
+                        user_data[user_id]["messages_to_delete"] = []
+                    user_data[user_id]["messages_to_delete"].append(no_sub_msg.message_id)
+                    return
         else:
             await status_msg.edit_text("❌ ការទាញយកវីដេអូពី Kuaishou បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")
             return
