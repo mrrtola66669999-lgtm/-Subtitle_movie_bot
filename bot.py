@@ -1620,18 +1620,36 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         
         # Progress bar updater task
         async def update_progress():
-            percentages = [10, 25, 40, 55, 70, 80, 90, 95, 99]
-            for i, pct in enumerate(percentages):
-                if transcribe_task.done():
-                    break
-                filled = i + 1
+            pct = 0
+            duration_info = ""
+            try:
+                from pydub.utils import mediainfo
+                info = mediainfo(original_mp3_path)
+                dur_sec = float(info.get("duration", 0))
+                if dur_sec > 120:
+                    duration_info = f"\n*(វីដេអូរបស់បងមានប្រវែង {int(dur_sec // 60)} នាទី {int(dur_sec % 60)} វិនាទី ដែលជាវីដេអូវែង ដូចនេះអាចនឹងចំណាយពេលចន្លោះពី ១ ទៅ ២ នាទីបាទ)*\n"
+            except Exception:
+                pass
+                
+            while not transcribe_task.done():
+                if pct < 50:
+                    pct += 5
+                elif pct < 80:
+                    pct += 3
+                elif pct < 95:
+                    pct += 1
+                elif pct < 99:
+                    pct += 1
+                    
+                filled = min(10, max(0, int(pct / 10)))
                 bar = "█" * filled + "░" * (10 - filled)
                 progress_text = (
                     "🎙️ **កំពុងដំណើរការ AI Google Gemini...**\n"
                     "កំពុងស្ដាប់យល់ន័យ បកប្រែភាសាចិនមកខ្មែរ\n"
-                    "និងបែងចែកសំឡេងប្រុស/ស្រីដោយស្វ័យប្រវត្ត...\n\n"
+                    "និងបែងចែកសំឡេងប្រុស/ស្រីដោយស្វ័យប្រវត្ត...\n"
+                    f"{duration_info}\n"
                     f"▓▓▓ [{bar}] {pct}% រង់ចាំ...\n\n"
-                    "👉 អាចប្រើពេលប្រហែល ៣០ វិនាទីបាទ"
+                    "👉 សូមកុំទាន់ចាកចេញពីផ្ទាំងនេះបាទ"
                 )
                 try:
                     await transcribe_msg.edit_text(progress_text, parse_mode="Markdown")
