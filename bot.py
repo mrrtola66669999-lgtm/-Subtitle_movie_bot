@@ -1332,13 +1332,17 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                             video=f,
                             caption="🎬 **នេះជាវីដេអូកម្រិតច្បាស់ដើមរបស់បង!**",
                             supports_streaming=True,
-                            write_timeout=300
+                            connect_timeout=60,
+                            read_timeout=600,
+                            write_timeout=600
                         )
                     await sending_video_msg.delete()
                 else:
                     await sending_video_msg.edit_text("⚠️ វីដេអូនេះមានទំហំធំជាង 50MB (ដែនកំណត់របស់ Telegram) ដូចនេះមិនអាចផ្ញើត្រឡប់ទៅវិញបានទេ ប៉ុន្តែបងនៅតែអាចប្រើសម្រាប់ Dubbing បានបាទ។")
             except Exception as send_err:
+                import traceback
                 print(f"Error sending downloaded video: {send_err}")
+                traceback.print_exc()
                 await sending_video_msg.edit_text(f"⚠️ មិនអាចផ្ញើឯកសារវីដេអូត្រឡប់ទៅវិញបានទេ៖ {send_err}")
             
             # Try to extract subtitles
@@ -1810,6 +1814,26 @@ def debug_logs():
                 f.seek(max(0, size - 10000))
                 return {"logs": f.read()}
         return {"logs": "Log file not found."}
+    except Exception as e:
+        return {"error": str(e)}
+
+@app.get("/show-traceback")
+def show_traceback():
+    try:
+        import os
+        if os.path.exists("bot_output.log"):
+            with open("bot_output.log", "r", encoding="utf-8", errors="replace") as f:
+                lines = f.readlines()
+                # Find lines containing "Error sending downloaded video"
+                err_idx = -1
+                for idx, line in enumerate(lines):
+                    if "Error sending downloaded video" in line:
+                        err_idx = idx
+                if err_idx != -1:
+                    # Return the surrounding lines
+                    return {"traceback": "".join(lines[max(0, err_idx - 10):min(len(lines), err_idx + 25)])}
+                return {"logs": "".join(lines[-30:])}
+        return {"error": "Log file not found."}
     except Exception as e:
         return {"error": str(e)}
 
