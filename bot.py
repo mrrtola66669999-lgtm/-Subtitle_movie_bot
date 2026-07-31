@@ -366,7 +366,7 @@ def merge_video_audio(video_path, audio_path, output_path):
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
     except subprocess.CalledProcessError as e:
-        stderr_str = e.stderr.decode('utf-8', errors='replace').encode('ascii', errors='replace').decode('ascii')
+        stderr_str = e.stderr.decode('utf-8', errors='replace').encode('ascii', errors='replace').decode('ascii') if e.stderr else str(e)
         print(f"FFmpeg Merge Error: {stderr_str}")
         return False
 
@@ -1030,7 +1030,7 @@ def extract_subtitles_from_video(video_path, srt_path):
             return True
         return False
     except subprocess.CalledProcessError as e:
-        stderr_str = e.stderr.decode('utf-8', errors='replace').encode('ascii', errors='replace').decode('ascii')
+        stderr_str = e.stderr.decode('utf-8', errors='replace').encode('ascii', errors='replace').decode('ascii') if e.stderr else str(e)
         print(f"Subtitles extraction failed: {stderr_str}")
         return False
 
@@ -1107,7 +1107,7 @@ def download_kuaishou_video(url, output_path):
         print("yt-dlp download failed: Command timed out after 90 seconds.")
         return False
     except subprocess.CalledProcessError as e:
-        stderr_str = e.stderr.decode('utf-8', errors='replace').encode('ascii', errors='replace').decode('ascii')
+        stderr_str = e.stderr.decode('utf-8', errors='replace').encode('ascii', errors='replace').decode('ascii') if e.stderr else str(e)
         print(f"yt-dlp download failed with code {e.returncode}. Stderr: {stderr_str}")
         return False
     except Exception as e:
