@@ -2309,8 +2309,10 @@ def main():
     # Custom Manual Premium Upgrades
     try:
         import time
-        user = get_user(8771523080)
         now = int(time.time())
+        
+        # User 1: 8771523080 (7 days)
+        user = get_user(8771523080)
         # Only activate or reset premium to 7 days if they aren't already premium with more than 6 days left
         if not user or not user.get("is_premium") or (user.get("premium_until") or 0) < now + 6 * 86400:
             # Add user if they don't exist
@@ -2318,8 +2320,19 @@ def main():
                 add_user(8771523080)
             activate_user_premium(8771523080, 7)
             print("Successfully granted 7 days Premium to User ID 8771523080!")
+            
+        # User 2: 829340907 (1 day)
+        user2 = get_user(829340907)
+        # Only activate or reset premium to 1 day if they aren't already premium with more than 12 hours left
+        if not user2 or not user2.get("is_premium") or (user2.get("premium_until") or 0) < now + 12 * 3600:
+            # Add user if they don't exist
+            if not user2:
+                add_user(829340907)
+            activate_user_premium(829340907, 1)
+            print("Successfully granted 1 day Premium to User ID 829340907!")
+            
     except Exception as e:
-        print("Failed to upgrade User ID 8771523080:", e)
+        print("Failed manual premium upgrades:", e)
     
     # Initialize Application with custom request timeouts to prevent large file upload timeouts
     from telegram.request import HTTPXRequest
