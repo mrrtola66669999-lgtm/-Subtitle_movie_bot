@@ -2306,6 +2306,21 @@ def main():
     init_db()
     print("Database initialized successfully.")
     
+    # Custom Manual Premium Upgrades
+    try:
+        import time
+        user = get_user(8771523080)
+        now = int(time.time())
+        # Only activate or reset premium to 7 days if they aren't already premium with more than 6 days left
+        if not user or not user.get("is_premium") or (user.get("premium_until") or 0) < now + 6 * 86400:
+            # Add user if they don't exist
+            if not user:
+                add_user(8771523080)
+            activate_user_premium(8771523080, 7)
+            print("Successfully granted 7 days Premium to User ID 8771523080!")
+    except Exception as e:
+        print("Failed to upgrade User ID 8771523080:", e)
+    
     # Initialize Application with custom request timeouts to prevent large file upload timeouts
     from telegram.request import HTTPXRequest
     request_client = HTTPXRequest(connect_timeout=60, read_timeout=300, write_timeout=300)
