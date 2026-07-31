@@ -1297,13 +1297,26 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
             time_str = cambodia_now.strftime("%d-%m %H:%M")
             audio_title = f"Original Audio ({time_str})"
             
+            keyboard_gemini = [
+                [
+                    InlineKeyboardButton("🌐 បើក Google Gemini Web", url="https://gemini.google.com/")
+                ]
+            ]
+            reply_markup_gemini = InlineKeyboardMarkup(keyboard_gemini)
+            
             with open(original_mp3_path, 'rb') as f:
                 await context.bot.send_audio(
                     chat_id=update.message.chat_id,
                     audio=f,
                     title=audio_title,
                     performer="Original Video Audio",
-                    caption="🎵 **នេះជា File សំឡេងដើមនៃវីដេអូរបស់បង!**\n\n👉 បងអាចយកឯកសារ MP3 នេះទៅផ្ទុកឡើង (Upload) ក្នុង Gemini ដើម្បីសុំបង្កើតជា File SRT មកវិញបាទ។",
+                    caption=(
+                        "🎵 **នេះជា File សំឡេងដើមនៃវីដេអូរបស់បង!**\n\n"
+                        "👉 បងអាចចុចប៊ូតុងខាងក្រោមដើម្បីបើក Google Gemini រួចផ្ទុក (Upload) File MP3 នេះចូលទៅកាន់ Gemini រួចសរសេរសុំវាថា ៖\n"
+                        "`បកប្រែជាអត្ថបទ Subtitle SRT ខ្មែរ ហើយដាក់ Tag (ប្រុស) ឬ (ស្រី) ឱ្យតួអង្គផង`"
+                    ),
+                    reply_markup=reply_markup_gemini,
+                    parse_mode="Markdown",
                     write_timeout=300
                 )
                 
