@@ -2391,7 +2391,7 @@ def main():
     from telegram.request import HTTPXRequest
     request_client = HTTPXRequest(connect_timeout=60, read_timeout=300, write_timeout=300)
     
-    print("Starting Telegram Movie Subtitle Dubbing Bot [v1.2-gemini3.5]...")
+    print("Starting Telegram Movie Subtitle Dubbing Bot [v1.3-gemini3.5]...")
     application = Application.builder().token(BOT_TOKEN).request(request_client).post_init(post_init).build()
     global_application = application
     
