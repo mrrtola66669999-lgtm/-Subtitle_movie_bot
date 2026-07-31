@@ -247,9 +247,9 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
                 else:
                     max_duration = duration_ms - start_pos
                 
-                # Allow a 1.5s cushion for the voice to play naturally without being cut off early
+                # Allow a 0.3s cushion for the voice to play naturally without being cut off early
                 sub_duration = sub['end_ms'] - start_pos
-                max_duration = min(max_duration, sub_duration + 1500)
+                max_duration = min(max_duration, sub_duration + 300)
                 
                 if len(clip) > max_duration:
                     clip = clip[:max_duration]
@@ -904,21 +904,21 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
             char_count = len(sub['clean_text'])
             strict_dur_ms = sub['end_ms'] - sub['start_ms']
             
-            # Determine maximum allowed duration using lookahead cushion (up to 1.5 seconds)
-            cushion_dur_ms = strict_dur_ms
+            # Determine maximum allowed duration using lookahead cushion (up to 0.3 seconds to prevent overlap)
+            target_dur_ms = strict_dur_ms
             if i < len(subtitles) - 1:
                 next_start = subtitles[i + 1]['start_ms']
                 max_allowed_gap = next_start - sub['start_ms']
-                cushion_dur_ms = min(max_allowed_gap, strict_dur_ms + 1500)
+                target_dur_ms = min(max_allowed_gap, strict_dur_ms + 300)
             else:
-                cushion_dur_ms = strict_dur_ms + 2000
+                target_dur_ms = strict_dur_ms + 300
                 
             # Natural Edge-TTS Khmer rate is ~12.2 characters per second
             estimated_natural_dur_ms = (char_count / 12.2) * 1000
             
             rate = "+0%"
-            if cushion_dur_ms > 0 and estimated_natural_dur_ms > cushion_dur_ms:
-                ratio = estimated_natural_dur_ms / cushion_dur_ms
+            if target_dur_ms > 0 and estimated_natural_dur_ms > target_dur_ms:
+                ratio = estimated_natural_dur_ms / target_dur_ms
                 speedup_pct = int((ratio - 1.0) * 100)
                 speedup_pct = min(100, speedup_pct)  # Cap at +100% (2.0x speed)
                 if speedup_pct > 0:
