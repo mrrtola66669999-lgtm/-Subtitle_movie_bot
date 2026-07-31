@@ -186,7 +186,7 @@ async def generate_voice_file(text, voice, output_path, rate="+0%"):
                     "-ar", "24000",
                     output_path
                 ]
-                subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 
                 # Cleanup temporary MP3
                 if os.path.exists(temp_mp3):
@@ -276,7 +276,7 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
                 "-ar", "44100",
                 original_audio_path
             ]
-            subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             
             # Step 2: Load original audio and apply fast ducking
             if os.path.exists(original_audio_path):
@@ -343,7 +343,7 @@ def compress_video(input_path, output_path):
         output_path
     ]
     try:
-        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
     except Exception as e:
         print(f"Video compression failed: {e}")
@@ -363,7 +363,7 @@ def merge_video_audio(video_path, audio_path, output_path):
         output_path
     ]
     try:
-        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return True
     except subprocess.CalledProcessError as e:
         stderr_str = e.stderr.decode('utf-8', errors='replace').encode('ascii', errors='replace').decode('ascii')
@@ -965,7 +965,7 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
             "-qscale:a", "4",
             output_audio_path
         ]
-        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
         if os.path.exists(mixed_audio_path):
             os.remove(mixed_audio_path)
@@ -1025,7 +1025,7 @@ def extract_subtitles_from_video(video_path, srt_path):
         srt_path
     ]
     try:
-        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if os.path.exists(srt_path) and os.path.getsize(srt_path) > 0:
             return True
         return False
@@ -1287,8 +1287,8 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
             "-qscale:a", "4",
             original_mp3_path
         ]
-        # Run ffmpeg synchronously in a separate thread
-        await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        # Run ffmpeg synchronously in a separate thread (DEVNULL prevents blocking pipe deadlocks)
+        await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         
         if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
             await status_msg.delete()
@@ -1644,7 +1644,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                         "-qscale:a", "4",
                         original_mp3_path
                     ]
-                    await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                    await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                     await extract_msg.delete()
                 except Exception as extract_err:
                     await extract_msg.edit_text(f"❌ មិនអាចទាញយកសំឡេងដើមបានទេ៖ {extract_err}")
