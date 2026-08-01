@@ -1603,14 +1603,14 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await status_msg.edit_text("❌ ការទាញយកវីដេអូពី Kuaishou បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")
             return
 
-    # Raw API Key paste detector helper
-    elif update.message.text and update.message.text.strip().startswith("AIzaSy"):
+    # Direct API Key paste auto-save
+    elif update.message.text and (update.message.text.strip().startswith("AIzaSy") or update.message.text.strip().startswith("AQ")):
         matched = True
-        raw_key = update.message.text.strip()
+        raw_key = update.message.text.strip().strip("<>\"' ").strip()
+        update_user_custom_api_key(user_id, raw_key)
         await update.message.reply_text(
-            f"💡 **បងផ្ញើកូដ API Key ផ្ទាល់ខ្លួនមែនទេ?**\n\n"
-            f"ដើម្បីកំណត់រក្សាទុក API Key នេះ សូមបងចម្លង (Copy) បញ្ជាខាងក្រោម រួចផ្ញើវាចូល Bot ៖\n\n"
-            f"`/setkey {raw_key}`",
+            "✅ **រក្សាទុក API Key ផ្ទាល់ខ្លួនជោគជ័យ!**\n\n"
+            "ឥឡូវនេះ ប្រសិនបើបងប្រើប្រាស់កូតាឥតគិតថ្លៃប្រចាំថ្ងៃអស់ ៧ ដង ប្រព័ន្ធនឹងរត់ទៅប្រើប្រាស់ API Key ផ្ទាល់ខ្លួនរបស់បងដោយស្វ័យប្រវត្តិតែម្តងបាទ។",
             parse_mode="Markdown"
         )
         return
