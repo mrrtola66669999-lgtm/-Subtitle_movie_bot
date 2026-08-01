@@ -1748,18 +1748,19 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         # Build the prioritized list of keys to try
         keys_to_try = []
         if usage_count < 7:
-            # Under quota -> Use ONLY the admin's primary key. Fallback to custom key if admin fails.
-            # Do NOT use the backup pool keys for the 7 daily quota!
+            # Under quota -> Try admin's primary first. Fallback to custom key, then to backup pool keys.
             if admin_primary and admin_primary.strip():
                 keys_to_try.append((admin_primary.strip(), True))
             if custom_key and custom_key.strip():
                 keys_to_try.append((custom_key.strip(), False))
+            for k in backup_pool:
+                keys_to_try.append((k, False))
         else:
-            # Over quota -> Use custom key first, and if it fails/expires, fallback to the backup pool keys.
+            # Over quota -> Try custom key first, and if it fails/expires, fallback to the backup pool keys.
             if custom_key and custom_key.strip():
                 keys_to_try.append((custom_key.strip(), False))
             for k in backup_pool:
-                keys_to_try.append((k, False)) # Treated as custom key (no daily quota charged)
+                keys_to_try.append((k, False))
             
         if not keys_to_try:
             await query.message.reply_text(
