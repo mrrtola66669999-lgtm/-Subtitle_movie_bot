@@ -1645,7 +1645,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles voice selection callback query."""
     query = update.callback_query
-    await query.answer()
+    try:
+        await query.answer()
+    except Exception as e:
+        print(f"Failed to answer callback query: {e}")
     
     user_id = query.from_user.id
     data = query.data
