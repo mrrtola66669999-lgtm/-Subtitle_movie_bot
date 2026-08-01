@@ -1696,8 +1696,10 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             else:
                 await query.message.reply_text(
                     "⚠️ **បងបានប្រើប្រាស់អស់កូតា ៧ ដងសម្រាប់ថ្ងៃនេះហើយ!**\n\n"
-                    "សូមកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈ `/setkey <API_KEY>` ដើម្បីបន្តប្រើប្រាស់បន្ថែមបាទ។",
-                    parse_mode="Markdown"
+                    "👉 សូមកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈបញ្ជា៖ `/setkey <API_KEY_របស់បង>` ដើម្បីអាចបន្តប្រើប្រាស់បន្ថែមបាទ។\n\n"
+                    "💡 *បញ្ជាក់៖* បងអាចបង្កើត API Key ថ្មីមួយដោយ**ឥតគិតថ្លៃ ១០០%** ក្នុងរយៈពេលតែ ១ នាទីតាមរយៈគេហទំព័រ [Google AI Studio](https://aistudio.google.com/) បាទ។",
+                    parse_mode="Markdown",
+                    disable_web_page_preview=True
                 )
                 return
                 
