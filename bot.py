@@ -1720,31 +1720,33 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             )
             return
             
-        # Get admin keys pool
-        admin_keys = []
+        # Get primary admin key (used for the 7 free daily quotas)
         admin_primary = os.getenv("GEMINI_API_KEY")
-        if admin_primary and admin_primary.strip():
-            admin_keys.append((admin_primary.strip(), True))
-            
+        
+        # Get backup pool keys (only used as fallback for custom key mode)
+        backup_pool = []
         admin_pool_str = os.getenv("GEMINI_API_KEY_POOL")
         if admin_pool_str:
             for k in admin_pool_str.split(","):
                 k_clean = k.strip()
-                if k_clean and k_clean not in [x[0] for x in admin_keys]:
-                    admin_keys.append((k_clean, True))
+                if k_clean and k_clean != admin_primary:
+                    backup_pool.append(k_clean)
                     
         # Build the prioritized list of keys to try
         keys_to_try = []
         if usage_count < 7:
-            # Under quota -> Prefer admin keys, fallback to custom key if admin fails
-            keys_to_try.extend(admin_keys)
+            # Under quota -> Use ONLY the admin's primary key. Fallback to custom key if admin fails.
+            # Do NOT use the backup pool keys for the 7 daily quota!
+            if admin_primary and admin_primary.strip():
+                keys_to_try.append((admin_primary.strip(), True))
             if custom_key and custom_key.strip():
                 keys_to_try.append((custom_key.strip(), False))
         else:
-            # Over quota -> Prefer custom key, fallback to admin keys if custom key fails
+            # Over quota -> Use custom key first, and if it fails/expires, fallback to the backup pool keys.
             if custom_key and custom_key.strip():
                 keys_to_try.append((custom_key.strip(), False))
-            keys_to_try.extend(admin_keys)
+            for k in backup_pool:
+                keys_to_try.append((k, False)) # Treated as custom key (no daily quota charged)
             
         if not keys_to_try:
             await query.message.reply_text(
