@@ -1603,6 +1603,18 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await status_msg.edit_text("❌ ការទាញយកវីដេអូពី Kuaishou បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")
             return
 
+    # Raw API Key paste detector helper
+    elif update.message.text and update.message.text.strip().startswith("AIzaSy"):
+        matched = True
+        raw_key = update.message.text.strip()
+        await update.message.reply_text(
+            f"💡 **បងផ្ញើកូដ API Key ផ្ទាល់ខ្លួនមែនទេ?**\n\n"
+            f"ដើម្បីកំណត់រក្សាទុក API Key នេះ សូមបងចម្លង (Copy) បញ្ជាខាងក្រោម រួចផ្ញើវាចូល Bot ៖\n\n"
+            f"`/setkey {raw_key}`",
+            parse_mode="Markdown"
+        )
+        return
+
     # 4. Direct SRT text copy-paste
     elif update.message.text and "-->" in update.message.text:
         matched = True
@@ -2480,7 +2492,7 @@ async def set_key_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
         
-    api_key = context.args[0].strip()
+    api_key = context.args[0].strip().strip("<>").strip()
     update_user_custom_api_key(user_id, api_key)
     
     await update.message.reply_text(
