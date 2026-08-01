@@ -1702,7 +1702,8 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             else:
                 await query.message.reply_text(
                     "⚠️ **បងបានប្រើប្រាស់អស់កូតា ៧ ដងសម្រាប់ថ្ងៃនេះហើយ!**\n\n"
-                    "👉 សូមកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈបញ្ជា៖ `/setkey <API_KEY_របស់បង>` ដើម្បីអាចបន្តប្រើប្រាស់បន្ថែមបាទ។\n\n"
+                    "👉 បងអាចកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈបញ្ជា៖ `/setkey <API_KEY_របស់បង>` ដើម្បីបន្តប្រើប្រាស់បន្ថែមភ្លាមៗ។\n"
+                    "*(ចំណាំ៖ កូតាឥតគិតថ្លៃ ៧ ដងរបស់បង នឹងបើកជូនឡើងវិញនៅថ្ងៃស្អែកបាទ)*\n\n"
                     "💡 *បញ្ជាក់៖* បងអាចបង្កើត API Key ថ្មីមួយដោយ**ឥតគិតថ្លៃ ១០០%** ក្នុងរយៈពេលតែ ១ នាទីតាមរយៈគេហទំព័រ [Google AI Studio](https://aistudio.google.com/) បាទ។",
                     parse_mode="Markdown",
                     disable_web_page_preview=True
@@ -1812,7 +1813,10 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 if using_admin_api:
                     new_count = usage_count + 1
                     update_user_quota(user_id, new_count, current_date)
-                    caption_text = f"📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**\n*(ថ្ងៃនេះបងប្រើអស់ {new_count}/7 ដង)*"
+                    caption_text = (
+                        f"📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**\n"
+                        f"*(ថ្ងៃនេះបងប្រើអស់ {new_count}/7 ដង | ថ្ងៃស្អែកបងអាចបន្តប្រើកូតាឥតគិតថ្លៃបានឡើងវិញបាទ)*"
+                    )
                 else:
                     caption_text = "📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**\n*(ដកចេញពី API Key ផ្ទាល់ខ្លួនរបស់បង)*"
                     
