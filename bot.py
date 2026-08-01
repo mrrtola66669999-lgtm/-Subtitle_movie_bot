@@ -1431,13 +1431,28 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     user_id = update.message.from_user.id
-    if not is_user_premium(user_id):
+    add_user(user_id)
+    db_user = get_user(user_id)
+    
+    is_prem = db_user.get("is_premium") if db_user else False
+    
+    from datetime import timezone, timedelta
+    current_date = datetime.now(timezone(timedelta(hours=7))).strftime("%Y-%m-%d")
+    
+    usage_count = db_user.get("usage_count", 0) or 0
+    if db_user.get("last_use_date") != current_date:
+        usage_count = 0
+        update_user_quota(user_id, 0, current_date)
+        
+    has_custom = bool(db_user.get("custom_api_key") and db_user.get("custom_api_key").strip())
+    
+    # Block only if they are not Premium, have used 7 or more requests, and have no custom key
+    if not is_prem and usage_count >= 7 and not has_custom:
         keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await update.message.reply_text(
-            "⚠️ **សូមទិញគម្រោង Premium ដើម្បីប្រើប្រាស់មុខងារនេះ!**\n\n"
-            "មុខងារសម្រាយវីដេអូត្រូវបានចាក់សោសម្រាប់តែ Premium Member ប៉ុណ្ណោះ។ "
-            "សូមចុចប៊ូតុងខាងក្រោមដើម្បីទូទាត់ប្រាក់ទិញគម្រោង Premium ៖",
+            "⚠️ **សូមទិញគម្រោង Premium ឬកំណត់ API Key ផ្ទាល់ខ្លួនបាទ!**\n\n"
+            "បងបានប្រើប្រាស់អស់កូតា ៧ ដងសម្រាប់ថ្ងៃនេះហើយ។ សូមទិញគម្រោង Premium ឬប្រើប្រាស់ `/setkey <API_KEY>` ដើម្បីបន្តប្រើប្រាស់បន្ថែមបាទ។",
             reply_markup=reply_markup,
             parse_mode="Markdown"
         )
