@@ -238,6 +238,21 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
         if audio_path and os.path.exists(audio_path):
             try:
                 clip = AudioSegment.from_file(audio_path)
+                
+                # Trim leading/trailing silence from the synthesized clip for better sync
+                try:
+                    from pydub.silence import detect_leading_silence
+                    start_trim = detect_leading_silence(clip, silence_threshold=-50.0, chunk_size=5)
+                    reversed_clip = clip.reverse()
+                    end_trim = detect_leading_silence(reversed_clip, silence_threshold=-50.0, chunk_size=5)
+                    
+                    duration = len(clip)
+                    trimmed_clip = clip[start_trim:duration - end_trim]
+                    if len(trimmed_clip) > 100:  # Only use if we got a valid non-empty trimmed clip
+                        clip = trimmed_clip
+                except Exception as trim_err:
+                    print(f"Error trimming silence from clip: {trim_err}")
+                
                 start_pos = sub['start_ms']
                 
                 # Determine max allowed duration (prevent overlapping next speaker)
@@ -286,30 +301,16 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
                 # Cut/pad original audio to match duration
                 bg_music = original_audio[:duration_ms]
                 
-                # Slices & Ducks original audio volume during subtitle timings
-                ducked_bg_music = AudioSegment.silent(duration=0, frame_rate=44100)
-                last_end = 0
-                
-                # Sort subtitles by start time to slice chronologically
-                sorted_subs = sorted(subtitles, key=lambda s: s['start_ms'])
-                
-                for sub in sorted_subs:
-                    start = sub['start_ms']
-                    end = sub['end_ms']
-                    
-                    if start > last_end:
-                        # Gap: Keep original background audio at 100% volume (0 dB gain change)
-                        ducked_bg_music += bg_music[last_end:start]
-                    
-                    # Speech: Mute background audio completely (-100 dB) to remove the original Chinese voice
-                    ducked_bg_music += bg_music[start:end].apply_gain(-100.0)
-                    last_end = end
-                
-                # Append the rest of the original audio if any
-                if last_end < len(bg_music):
-                    ducked_bg_music += bg_music[last_end:]
-                
-                bg_music = ducked_bg_music
+                # Slices & Ducks original audio volume during subtitle timings in-place
+                # to prevent duration drift caused by overlapping subtitles or slicing roundings
+                for sub in sorted(subtitles, key=lambda s: s['start_ms']):
+                    start = max(0, min(sub['start_ms'], len(bg_music)))
+                    end = max(0, min(sub['end_ms'], len(bg_music)))
+                    if start >= end:
+                        continue
+                    # Speech: Mute background audio completely (-100 dB) to remove original Chinese voice
+                    ducked_segment = bg_music[start:end].apply_gain(-100.0)
+                    bg_music = bg_music[:start] + ducked_segment + bg_music[end:]
             else:
                 raise Exception("Original audio file extraction failed.")
                 
