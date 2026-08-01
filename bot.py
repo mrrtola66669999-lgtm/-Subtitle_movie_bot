@@ -1489,7 +1489,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             video_file = await update.message.video.get_file()
         except Exception as e:
             error_str = str(e).lower()
-            if "file is too huge" in error_str or "file_stage_0_failed" in error_str or "too large" in error_str:
+            if "file is too huge" in error_str or "file_stage_0_failed" in error_str or "too large" in error_str or "too big" in error_str:
                 await update.message.reply_text(
                     "⚠️ **វីដេអូដែលបងផ្ញើមកមានទំហំធំពេក (លើសពី ២០MB)!**\n\n"
                     "ប្រព័ន្ធ Telegram មិនអនុញ្ញាតឱ្យ Bot ទាញយកឯកសារវីដេអូដែលមានទំហំលើសពី ២០MB ផ្ទាល់ឡើយបាទ។\n\n"
@@ -1550,7 +1550,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 video_file = await doc.get_file()
             except Exception as e:
                 error_str = str(e).lower()
-                if "file is too huge" in error_str or "file_stage_0_failed" in error_str or "too large" in error_str:
+                if "file is too huge" in error_str or "file_stage_0_failed" in error_str or "too large" in error_str or "too big" in error_str:
                     await update.message.reply_text(
                         "⚠️ **វីដេអូដែលបងផ្ញើមកមានទំហំធំពេក (លើសពី ២០MB)!**\n\n"
                         "ប្រព័ន្ធ Telegram មិនអនុញ្ញាតឱ្យ Bot ទាញយកឯកសារវីដេអូដែលមានទំហំលើសពី ២០MB ផ្ទាល់ឡើយបាទ។\n\n"
