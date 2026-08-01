@@ -2303,6 +2303,27 @@ def debug_logs():
     except Exception as e:
         return {"error": str(e)}
 
+@app.get("/debug-db")
+def debug_db():
+    try:
+        import sqlite3
+        conn = sqlite3.connect(DB_FILE)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM users")
+        rows = cursor.fetchall()
+        user_list = []
+        for r in rows:
+            d = dict(r)
+            k = d.get("custom_api_key")
+            if k:
+                d["custom_api_key"] = f"{k[:6]}...{k[-6:]}" if len(k) > 12 else "INVALID_OR_SHORT"
+            user_list.append(d)
+        conn.close()
+        return {"users": user_list}
+    except Exception as e:
+        return {"error": str(e)}
+
 @app.get("/show-traceback")
 def show_traceback():
     try:
