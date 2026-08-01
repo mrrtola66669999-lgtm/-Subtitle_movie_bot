@@ -1305,6 +1305,33 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
             except Exception as e:
                 print(f"Failed to delete file from Gemini storage: {e}")
 
+async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list) -> tuple:
+    """
+    Tries transcription using a list of keys. Returns (srt_text, used_key, is_admin_used).
+    Each entry in keys_to_try is a tuple: (api_key, is_admin_key)
+    """
+    last_error = None
+    for api_key, is_admin in keys_to_try:
+        try:
+            key_end = api_key[-6:] if len(api_key) > 6 else ""
+            print(f"Attempting Gemini transcription using API key ending in ...{key_end}, is_admin={is_admin}")
+            srt_text = await transcribe_audio_to_srt(mp3_path, api_key)
+            if srt_text and len(srt_text.strip()) > 0:
+                print(f"Gemini transcription successful using API key ending in ...{key_end}")
+                return srt_text, api_key, is_admin
+        except Exception as e:
+            last_error = e
+            key_end = api_key[-6:] if len(api_key) > 6 else ""
+            print(f"Gemini transcription failed with key ending in ...{key_end}: {e}")
+            # Continue to next key in pool
+            continue
+            
+    # If all keys failed, raise the last exception
+    if last_error:
+        raise last_error
+    else:
+        raise Exception("No Gemini API keys available for transcription.")
+
 async def extract_and_send_original_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id, video_path, send_prompt_button=True):
     """Extracts original audio track from video as MP3, sends it to the user, and optionally shows the Auto-SRT button."""
     status_msg = await update.message.reply_text("🎵 កំពុងទាញយកសំឡេង BGM ដើមចេញពីវីដេអូ ដើម្បីផ្ញើជូនបង...")
@@ -1679,36 +1706,52 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             usage_count = 0
             update_user_quota(user_id, 0, current_date)
             
-        # Choose API key
-        gemini_key = None
-        using_admin_api = True
+        custom_key = db_user.get("custom_api_key")
         
+        # Enforce quota check
+        if usage_count >= 7 and not (custom_key and custom_key.strip()):
+            await query.message.reply_text(
+                "⚠️ **បងបានប្រើប្រាស់អស់កូតា ៧ ដងសម្រាប់ថ្ងៃនេះហើយ!**\n\n"
+                "👉 បងអាចកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈបញ្ជា៖ `/setkey <API_KEY_របស់បង>` ដើម្បីបន្តប្រើប្រាស់បន្ថែមភ្លាមៗ።\n"
+                "*(ចំណាំ៖ កូតាឥតគិតថ្លៃ ៧ ដងរបស់បង នឹងបើកជូនឡើងវិញនៅថ្ងៃស្អែកបាទ)*\n\n"
+                "💡 *បញ្ជាក់៖* បងអាចបង្កើត API Key ថ្មីមួយដោយ**ឥតគិតថ្លៃ ១០០%** ក្នុងរយៈពេលតែ ១ នាទីតាមរយៈគេហទំព័រ [Google AI Studio](https://aistudio.google.com/) បាទ។",
+                parse_mode="Markdown",
+                disable_web_page_preview=True
+            )
+            return
+            
+        # Get admin keys pool
+        admin_keys = []
+        admin_primary = os.getenv("GEMINI_API_KEY")
+        if admin_primary and admin_primary.strip():
+            admin_keys.append((admin_primary.strip(), True))
+            
+        admin_pool_str = os.getenv("GEMINI_API_KEY_POOL")
+        if admin_pool_str:
+            for k in admin_pool_str.split(","):
+                k_clean = k.strip()
+                if k_clean and k_clean not in [x[0] for x in admin_keys]:
+                    admin_keys.append((k_clean, True))
+                    
+        # Build the prioritized list of keys to try
+        keys_to_try = []
         if usage_count < 7:
-            # Under quota -> Use admin API key
-            gemini_key = os.getenv("GEMINI_API_KEY")
-            using_admin_api = True
-            if not gemini_key:
-                await query.message.reply_text(
-                    "⚠️ **មិនអាចបង្កើត SRT បានទេ៖** ប្រព័ន្ធមិនទាន់កំណត់ `GEMINI_API_KEY` របស់ Admin ឡើយបាទ។",
-                    parse_mode="Markdown"
-                )
-                return
-        else:
-            # Over quota -> Use custom API key
-            custom_key = db_user.get("custom_api_key")
+            # Under quota -> Prefer admin keys, fallback to custom key if admin fails
+            keys_to_try.extend(admin_keys)
             if custom_key and custom_key.strip():
-                gemini_key = custom_key.strip()
-                using_admin_api = False
-            else:
-                await query.message.reply_text(
-                    "⚠️ **បងបានប្រើប្រាស់អស់កូតា ៧ ដងសម្រាប់ថ្ងៃនេះហើយ!**\n\n"
-                    "👉 បងអាចកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈបញ្ជា៖ `/setkey <API_KEY_របស់បង>` ដើម្បីបន្តប្រើប្រាស់បន្ថែមភ្លាមៗ។\n"
-                    "*(ចំណាំ៖ កូតាឥតគិតថ្លៃ ៧ ដងរបស់បង នឹងបើកជូនឡើងវិញនៅថ្ងៃស្អែកបាទ)*\n\n"
-                    "💡 *បញ្ជាក់៖* បងអាចបង្កើត API Key ថ្មីមួយដោយ**ឥតគិតថ្លៃ ១០០%** ក្នុងរយៈពេលតែ ១ នាទីតាមរយៈគេហទំព័រ [Google AI Studio](https://aistudio.google.com/) បាទ។",
-                    parse_mode="Markdown",
-                    disable_web_page_preview=True
-                )
-                return
+                keys_to_try.append((custom_key.strip(), False))
+        else:
+            # Over quota -> Prefer custom key, fallback to admin keys if custom key fails
+            if custom_key and custom_key.strip():
+                keys_to_try.append((custom_key.strip(), False))
+            keys_to_try.extend(admin_keys)
+            
+        if not keys_to_try:
+            await query.message.reply_text(
+                "⚠️ **មិនអាចបង្កើត SRT បានទេ៖** គ្មាន API Key ប្រើប្រាស់ឡើយបាទ។",
+                parse_mode="Markdown"
+            )
+            return
                 
         original_mp3_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_bgm.mp3")
         if not os.path.exists(original_mp3_path):
@@ -1741,8 +1784,8 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             parse_mode="Markdown"
         )
         
-        # Start the transcription task
-        transcribe_task = asyncio.create_task(transcribe_audio_to_srt(original_mp3_path, gemini_key))
+        # Start the transcription task using fallback pool
+        transcribe_task = asyncio.create_task(transcribe_audio_to_srt_with_fallback(original_mp3_path, keys_to_try))
         
         # Progress bar updater task
         async def update_progress():
@@ -1786,7 +1829,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         update_task = asyncio.create_task(update_progress())
         
         try:
-            srt_text = await transcribe_task
+            srt_text, used_key, is_admin_used = await transcribe_task
             update_task.cancel()  # Stop updater immediately
             if srt_text and len(srt_text.strip()) > 0:
                 user_data[user_id]["srt_text"] = srt_text
@@ -1810,7 +1853,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 with open(auto_srt_path, "w", encoding="utf-8") as srt_file:
                     srt_file.write(srt_text)
                     
-                if using_admin_api:
+                if is_admin_used:
                     new_count = usage_count + 1
                     update_user_quota(user_id, new_count, current_date)
                     caption_text = (
@@ -1818,7 +1861,10 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                         f"*(ថ្ងៃនេះបងប្រើអស់ {new_count}/7 ដង | ថ្ងៃស្អែកបងអាចបន្តប្រើកូតាឥតគិតថ្លៃបានឡើងវិញបាទ)*"
                     )
                 else:
-                    caption_text = "📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**\n*(ដកចេញពី API Key ផ្ទាល់ខ្លួនរបស់បង)*"
+                    caption_text = (
+                        f"📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**\n"
+                        f"*(ដកចេញពី API Key ផ្ទាល់ខ្លួនរបស់បង)*"
+                    )
                     
                 with open(auto_srt_path, "rb") as srt_file:
                     await context.bot.send_document(
