@@ -707,12 +707,12 @@ async def payment_polling_task(telegram_id: int, transaction_id: str, message_id
     try:
         while True:
             elapsed = time.time() - start_time
-            if elapsed >= 300:
+            if elapsed >= 1200:
                 try:
                     await bot.edit_message_text(
                         chat_id=telegram_id,
                         message_id=message_id,
-                        text="⏰ **ការទូទាត់ប្រាក់បានហួសពេល (Timeout)!**\n\nការទូទាត់ប្រឡងត្រូវបានលុបចោលដោយសារហួសកំណត់ ៥ នាទី។ សូមចុចទិញគម្រោងម្តងទៀត ប្រសិនបើចង់ទូទាត់ប្រាក់។"
+                        text="⏰ **ការទូទាត់ប្រាក់បានហួសពេល (Timeout)!**\n\nការទូទាត់ប្រាក់ត្រូវបានលុបចោលដោយសារហួសកំណត់ ២០ នាទី។ សូមចុចទិញគម្រោងម្តងទៀត ប្រសិនបើចង់ទូទាត់ប្រាក់។"
                     )
                 except Exception as e:
                     print(f"Failed to edit message: {e}")
@@ -1964,9 +1964,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         if len(txn_id) == 32:
             add_pending_payment(txn_id, user_id, checkout_msg.message_id, days)
         
-        # Spawn asyncio task to auto-delete after 5 minutes (300 seconds)
+        # Spawn asyncio task to auto-delete after 20 minutes (1200 seconds)
         async def auto_delete_qr():
-            await asyncio.sleep(300)
+            await asyncio.sleep(1200)
             if active_payments.get(user_id) and active_payments[user_id]["txn_id"] == txn_id:
                 active_payments.pop(user_id, None)
                 if len(txn_id) == 32:
@@ -1978,7 +1978,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 try:
                     await context.bot.send_message(
                         chat_id=user_id,
-                        text="⏳ **ការទូទាត់ប្រាក់បានហួសកំណត់ (Expired)!**\n\nរយៈពេល ៥ នាទីសម្រាប់ការបង់ប្រាក់បានបញ្ចប់។ ប្រសិនបើចង់ទិញគម្រោង Premium ម្តងទៀត សូមប្រើប្រាស់ Command /start ឡើងវិញបាទ។",
+                        text="⏳ **ការទូទាត់ប្រាក់បានហួសកំណត់ (Expired)!**\n\nរយៈពេល ២០ នាទីសម្រាប់ការបង់ប្រាក់បានបញ្ចប់។ ប្រសិនបើចង់ទិញគម្រោង Premium ម្តងទៀត សូមប្រើប្រាស់ Command /start ឡើងវិញបាទ។",
                         parse_mode="Markdown"
                     )
                 except Exception as e:
