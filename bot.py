@@ -424,6 +424,38 @@ def init_db():
         conn.commit()
     except sqlite3.OperationalError:
         pass  # Column already exists
+    # Migration: Add daily quota columns if they don't exist
+    try:
+        cursor.execute("ALTER TABLE users ADD COLUMN usage_count INTEGER DEFAULT 0")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE users ADD COLUMN last_use_date TEXT DEFAULT ''")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    try:
+        cursor.execute("ALTER TABLE users ADD COLUMN custom_api_key TEXT DEFAULT ''")
+        conn.commit()
+    except sqlite3.OperationalError:
+        pass
+    conn.close()
+
+def update_user_custom_api_key(telegram_id: int, api_key: str):
+    """Updates the custom API key for a user."""
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("UPDATE users SET custom_api_key = ? WHERE telegram_id = ?", (api_key, telegram_id))
+    conn.commit()
+    conn.close()
+
+def update_user_quota(telegram_id: int, usage_count: int, last_date: str):
+    """Updates the daily usage count and date for a user."""
+    conn = sqlite3.connect(DB_FILE)
+    cursor = conn.cursor()
+    cursor.execute("UPDATE users SET usage_count = ?, last_use_date = ? WHERE telegram_id = ?", (usage_count, last_date, telegram_id))
+    conn.commit()
     conn.close()
 
 def add_pending_payment(md5: str, telegram_id: int, message_id: int, days: int):
@@ -1622,15 +1654,50 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         user_data[user_id] = {"video": None, "srt_text": None, "messages_to_delete": []}
         
     if data == "auto_generate_srt":
-        gemini_key = os.getenv("GEMINI_API_KEY")
-        if not gemini_key:
-            await query.message.reply_text(
-                "⚠️ **មិនអាចបង្កើត SRT ដោយស្វ័យប្រវត្តបានទេ៖** ប្រព័ន្ធមិនទាន់កំណត់ `GEMINI_API_KEY` ឡើយបាទ។\n\n"
-                "👉 សូមបងផ្ញើ File SRT មកកាន់ Bot ដោយដៃជំនួសវិញ។",
-                parse_mode="Markdown"
-            )
+        # Ensure user is in database
+        add_user(user_id)
+        db_user = get_user(user_id)
+        if not db_user:
+            await query.message.reply_text("❌ រកមិនឃើញទិន្នន័យរបស់អ្នកនៅក្នុងប្រព័ន្ធឡើយបាទ។")
             return
             
+        from datetime import timezone, timedelta
+        current_date = datetime.now(timezone(timedelta(hours=7))).strftime("%Y-%m-%d")
+        
+        # Check if new day reset is needed
+        usage_count = db_user.get("usage_count", 0) or 0
+        if db_user.get("last_use_date") != current_date:
+            usage_count = 0
+            update_user_quota(user_id, 0, current_date)
+            
+        # Choose API key
+        gemini_key = None
+        using_admin_api = True
+        
+        if usage_count < 7:
+            # Under quota -> Use admin API key
+            gemini_key = os.getenv("GEMINI_API_KEY")
+            using_admin_api = True
+            if not gemini_key:
+                await query.message.reply_text(
+                    "⚠️ **មិនអាចបង្កើត SRT បានទេ៖** ប្រព័ន្ធមិនទាន់កំណត់ `GEMINI_API_KEY` របស់ Admin ឡើយបាទ។",
+                    parse_mode="Markdown"
+                )
+                return
+        else:
+            # Over quota -> Use custom API key
+            custom_key = db_user.get("custom_api_key")
+            if custom_key and custom_key.strip():
+                gemini_key = custom_key.strip()
+                using_admin_api = False
+            else:
+                await query.message.reply_text(
+                    "⚠️ **បងបានប្រើប្រាស់អស់កូតា ៧ ដងសម្រាប់ថ្ងៃនេះហើយ!**\n\n"
+                    "សូមកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈ `/setkey <API_KEY>` ដើម្បីបន្តប្រើប្រាស់បន្ថែមបាទ។",
+                    parse_mode="Markdown"
+                )
+                return
+                
         original_mp3_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_bgm.mp3")
         if not os.path.exists(original_mp3_path):
             if user_data[user_id]["video"] and os.path.exists(user_data[user_id]["video"]):
@@ -1731,12 +1798,19 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 with open(auto_srt_path, "w", encoding="utf-8") as srt_file:
                     srt_file.write(srt_text)
                     
+                if using_admin_api:
+                    new_count = usage_count + 1
+                    update_user_quota(user_id, new_count, current_date)
+                    caption_text = f"📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**\n*(ថ្ងៃនេះបងប្រើអស់ {new_count}/7 ដង)*"
+                else:
+                    caption_text = "📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**\n*(ដកចេញពី API Key ផ្ទាល់ខ្លួនរបស់បង)*"
+                    
                 with open(auto_srt_path, "rb") as srt_file:
                     await context.bot.send_document(
                         chat_id=query.message.chat_id,
                         document=srt_file,
                         filename=f"auto_subtitles_{user_id}.srt",
-                        caption="📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**"
+                        caption=caption_text
                     )
                 if os.path.exists(auto_srt_path):
                     os.remove(auto_srt_path)
@@ -2309,6 +2383,68 @@ async def post_init(application: Application) -> None:
     except Exception as e:
         print(f"Failed to set bot descriptions: {e}")
 
+async def set_key_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Saves user's custom Gemini API key to DB."""
+    user_id = update.effective_user.id
+    add_user(user_id)
+    
+    if not context.args or len(context.args) == 0:
+        await update.message.reply_text(
+            "⚠️ **សូមប្រើប្រាស់ទម្រង់៖** `/setkey <API_KEY_របស់បង>`\n\n"
+            "ឧទាហរណ៍៖ `/setkey AIzaSyD...`",
+            parse_mode="Markdown"
+        )
+        return
+        
+    api_key = context.args[0].strip()
+    update_user_custom_api_key(user_id, api_key)
+    
+    await update.message.reply_text(
+        "✅ **រក្សាទុក API Key ផ្ទាល់ខ្លួនជោគជ័យ!**\n\n"
+        "ឥឡូវនេះ ប្រសិនបើបងប្រើប្រាស់កូតាឥតគិតថ្លៃប្រចាំថ្ងៃអស់ ៧ ដង ប្រព័ន្ធនឹងរត់ទៅប្រើប្រាស់ API Key ផ្ទាល់ខ្លួនរបស់បងដោយស្វ័យប្រវត្តិតែម្តងបាទ។",
+        parse_mode="Markdown"
+    )
+
+async def del_key_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Deletes user's custom Gemini API key from DB."""
+    user_id = update.effective_user.id
+    add_user(user_id)
+    
+    update_user_custom_api_key(user_id, "")
+    await update.message.reply_text(
+        "🗑️ **បានលុប API Key ផ្ទាល់ខ្លួនរបស់បងរួចរាល់!**",
+        parse_mode="Markdown"
+    )
+
+async def quota_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Shows user's current daily usage stats."""
+    user_id = update.effective_user.id
+    add_user(user_id)
+    
+    user = get_user(user_id)
+    if not user:
+        await update.message.reply_text("❌ រកមិនឃើញទិន្នន័យរបស់អ្នកឡើយ។")
+        return
+        
+    from datetime import timezone, timedelta
+    current_date = datetime.now(timezone(timedelta(hours=7))).strftime("%Y-%m-%d")
+    
+    usage_count = user.get("usage_count", 0) or 0
+    if user.get("last_use_date") != current_date:
+        usage_count = 0
+        update_user_quota(user_id, 0, current_date)
+        
+    has_custom = "មានហើយ (បានកំណត់រួច)" if user.get("custom_api_key") else "មិនទាន់មាន (អត់)"
+    
+    await update.message.reply_text(
+        f"📊 **ព័ត៌មានកូតាប្រចាំថ្ងៃរបស់បង ៖**\n\n"
+        f"📅 ថ្ងៃនេះ ៖ `{current_date}`\n"
+        f"🔄 កូតាប្រើប្រាស់ ៖ `{usage_count} / 7 ដង`\n"
+        f"🔑 API Key ផ្ទាល់ខ្លួន ៖ `{has_custom}`\n\n"
+        f"💡 *បញ្ជាក់* ៖ ប្រសិនបើបងប្រើប្រាស់អស់ ៧ ដងហើយ បងត្រូវកំណត់ API Key ផ្ទាល់ខ្លួនតាមរយៈ `/setkey <API_KEY>` ទើបអាចបន្តប្រើប្រាស់បានបាទ។",
+        parse_mode="Markdown"
+    )
+
 def main():
     global global_application
     if not BOT_TOKEN or BOT_TOKEN == "YOUR_TELEGRAM_BOT_TOKEN_HERE":
@@ -2420,6 +2556,9 @@ def main():
     
     # Handlers
     application.add_handler(CommandHandler("start", start))
+    application.add_handler(CommandHandler("setkey", set_key_command))
+    application.add_handler(CommandHandler("delkey", del_key_command))
+    application.add_handler(CommandHandler("quota", quota_command))
     application.add_handler(CallbackQueryHandler(voice_selection_callback))
     application.add_handler(MessageHandler(filters.ALL, handle_message))
     
