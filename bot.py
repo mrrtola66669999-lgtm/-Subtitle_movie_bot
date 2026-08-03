@@ -1702,6 +1702,20 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
     if user_id not in user_data:
         user_data[user_id] = {"video": None, "srt_text": None, "messages_to_delete": []}
         
+    # Enforce premium check on video processing operations
+    if data == "auto_generate_srt" or data.startswith("voice_pref:"):
+        if not is_user_premium(user_id):
+            keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
+            reply_markup = InlineKeyboardMarkup(keyboard)
+            await query.message.reply_text(
+                "⚠️ **សូមទិញគម្រោង Premium ដើម្បីប្រើប្រាស់មុខងារនេះ!**\n\n"
+                "សិទ្ធិ Premium របស់បងបានអស់កំណត់ហើយបាទ។ "
+                "សូមចុចប៊ូតុងខាងក្រោមដើម្បីទូទាត់ប្រាក់ទិញគម្រោង Premium ៖",
+                reply_markup=reply_markup,
+                parse_mode="Markdown"
+            )
+            return
+        
     if data == "auto_generate_srt":
         # Ensure user is in database
         add_user(user_id)
