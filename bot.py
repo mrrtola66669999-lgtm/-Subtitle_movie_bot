@@ -1462,7 +1462,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     add_user(user_id)
     db_user = get_user(user_id)
     
-    is_prem = db_user.get("is_premium") if db_user else False
+    is_prem = is_user_premium(user_id)
     
     # Strictly allow ONLY Premium (paid) users to access the bot features
     if not is_prem:
@@ -2647,6 +2647,16 @@ def main():
                 add_user(8407485012)
             activate_user_premium(8407485012, 1)
             print("Successfully granted 1 day Premium to User ID 8407485012!")
+            
+        # User 10: 876024093 (3 days)
+        user10 = get_user(876024093)
+        # Only activate or reset premium to 3 days if they aren't already premium with more than 2 days left
+        if not user10 or not user10.get("is_premium") or (user10.get("premium_until") or 0) < now + 2 * 86400:
+            # Add user if they don't exist
+            if not user10:
+                add_user(876024093)
+            activate_user_premium(876024093, 3)
+            print("Successfully granted 3 days Premium to User ID 876024093!")
             
     except Exception as e:
         print("Failed manual premium upgrades:", e)
