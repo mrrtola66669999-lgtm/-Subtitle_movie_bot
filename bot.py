@@ -30,6 +30,10 @@ import shutil
 import asyncio
 import subprocess
 import urllib.request
+import socket
+
+# Prevent network sockets from hanging indefinitely in thread pools
+socket.setdefaulttimeout(30)
 import sqlite3
 import time
 import random
