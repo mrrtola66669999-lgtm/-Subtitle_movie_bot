@@ -185,6 +185,7 @@ async def generate_voice_file(text, voice, output_path, rate="+0%"):
                 # Convert temp MP3 to output WAV using FFmpeg subprocess directly
                 cmd = [
                     "ffmpeg", "-y",
+                    "-threads", "1",
                     "-i", temp_mp3,
                     "-acodec", "pcm_s16le",
                     "-ar", "24000",
@@ -289,6 +290,7 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
             print("Extracting original audio track from video...")
             cmd = [
                 "ffmpeg", "-y",
+                "-threads", "1",
                 "-i", video_path,
                 "-vn",
                 "-acodec", "pcm_s16le",
@@ -338,6 +340,7 @@ def compress_video(input_path, output_path):
     """Compresses a video to make its file size extremely small (1-2MB) for fast upload."""
     cmd = [
         "ffmpeg", "-y",
+        "-threads", "1",
         "-i", input_path,
         "-vf", "scale=320:-2",   # Scale down resolution to 320px width (makes encoding 90% faster!)
         "-c:v", "libx264",
@@ -358,6 +361,7 @@ def merge_video_audio(video_path, audio_path, output_path):
     """Replaces original video audio with the new audio track using FFmpeg."""
     cmd = [
         "ffmpeg", "-y",
+        "-threads", "1",
         "-i", video_path,
         "-i", audio_path,
         "-map", "0:v",        # Map video stream from input 0
@@ -997,6 +1001,7 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
         # Convert WAV to MP3 using FFmpeg (highly compressed, 1-2MB size!)
         cmd = [
             "ffmpeg", "-y",
+            "-threads", "1",
             "-i", mixed_audio_path,
             "-codec:a", "libmp3lame",
             "-qscale:a", "4",
@@ -1057,6 +1062,7 @@ def extract_subtitles_from_video(video_path, srt_path):
     """Attempts to extract the first subtitle stream from the video to a .srt file."""
     cmd = [
         "ffmpeg", "-y",
+        "-threads", "1",
         "-i", video_path,
         "-map", "0:s:0",
         srt_path
@@ -1345,6 +1351,7 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
         # Extract audio using FFmpeg
         cmd = [
             "ffmpeg", "-y",
+            "-threads", "1",
             "-i", video_path,
             "-vn",
             "-acodec", "libmp3lame",
@@ -1794,6 +1801,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 try:
                     cmd = [
                         "ffmpeg", "-y",
+                        "-threads", "1",
                         "-i", user_data[user_id]["video"],
                         "-vn",
                         "-acodec", "libmp3lame",
