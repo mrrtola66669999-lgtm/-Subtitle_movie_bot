@@ -18,6 +18,27 @@ def custom_print(*args, **kwargs):
         pass
 builtins.print = custom_print
 
+import logging
+class FileLogHandler(logging.Handler):
+    def emit(self, record):
+        try:
+            msg = self.format(record)
+            log_file = "bot_output.log"
+            if os.path.exists(log_file) and os.path.getsize(log_file) > 1024 * 1024:
+                with open(log_file, "w", encoding="utf-8") as f:
+                    f.write("[LOG ROTATED]\n")
+            with open(log_file, "a", encoding="utf-8", errors="replace") as f:
+                f.write(msg + "\n")
+        except Exception:
+            pass
+
+# Configure root logger to write exceptions and logs to bot_output.log
+logger = logging.getLogger()
+logger.setLevel(logging.INFO)
+file_handler = FileLogHandler()
+file_handler.setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
+logger.addHandler(file_handler)
+
 # Limit threads to optimize memory and prevent OOM crashes on Render's 512MB RAM limit
 os.environ["OMP_NUM_THREADS"] = "1"
 os.environ["MKL_NUM_THREADS"] = "1"
@@ -1359,8 +1380,10 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
             "-qscale:a", "4",
             original_mp3_path
         ]
+        print(f"Extracting original audio for User {user_id} using FFmpeg...")
         # Run ffmpeg synchronously in a separate thread (DEVNULL prevents blocking pipe deadlocks)
-        await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        print(f"Original audio extraction complete for User {user_id}.")
         
         if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
             await status_msg.delete()
@@ -1376,6 +1399,7 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
             ]
             reply_markup_gemini = InlineKeyboardMarkup(keyboard_gemini)
             
+            print(f"Sending original audio MP3 to User {user_id}...")
             with open(original_mp3_path, 'rb') as f:
                 await context.bot.send_audio(
                     chat_id=update.message.chat_id,
@@ -1391,6 +1415,7 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
                     parse_mode="Markdown",
                     write_timeout=300
                 )
+            print(f"Original audio sent successfully to User {user_id}.")
                 
             if send_prompt_button:
                 keyboard = [
