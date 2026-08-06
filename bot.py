@@ -1226,12 +1226,13 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
             # Use gemini-1.5-flash for maximum reliability and speed
             generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={clean_key}"
             prompt = (
-                "You are an expert audio subtitler and translator.\n"
+                "You are an expert audio subtitler, translator, and voice gender classifier.\n"
                 "Please listen to the attached audio file (which contains Chinese dialogue).\n"
-                "1. Transcribe the dialogue and translate it accurately into Khmer.\n"
-                "2. Detect the gender of the speaker for each dialogue block: Male or Female.\n"
+                "1. Transcribe the dialogue and translate it accurately into natural Khmer.\n"
+                "2. Strenuously analyze the voice of the speaker for each dialogue block to detect if the speaker is Male or Female.\n"
                 "3. Format the final output strictly as a valid SubRip (.srt) subtitle file.\n"
-                "4. For each subtitle block, prepend '(ប្រុស) ' if the speaker is Male, or '(ស្រី) ' if the speaker is Female to the Khmer text.\n"
+                "4. CRITICAL: Every single subtitle block MUST start with either '(ប្រុស) ' (for Male speaker) or '(ស្រី) ' (for Female speaker).\n"
+                "   You MUST NOT omit these gender tags. Even if a line is short, you must analyze and prepend the tag.\n"
                 "   Example format:\n"
                 "   1\n"
                 "   00:00:01,230 --> 00:00:03,500\n"
@@ -1239,7 +1240,7 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
                 "   2\n"
                 "   00:00:03,600 --> 00:00:05,800\n"
                 "   (ប្រុស) បាទ សួស្តី តើមានការអីមែនទេ?\n\n"
-                "5. Return ONLY the raw valid SRT text. Do not wrap it in markdown code blocks like ```srt or ```. Start immediately with '1'."
+                "5. Return ONLY the raw valid SRT text. Do not wrap it in markdown code blocks. Start immediately with '1'."
             )
             
             payload = {
