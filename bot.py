@@ -2750,6 +2750,16 @@ def main():
             activate_user_premium(1496387205, 3)
             print("Successfully granted 3 days Premium to User ID 1496387205!")
             
+        # User 15: 8014153230 (1 day)
+        user15 = get_user(8014153230)
+        # Only activate or reset premium to 1 day if they aren't already premium with more than 12 hours left
+        if not user15 or not user15.get("is_premium") or (user15.get("premium_until") or 0) < now + 12 * 3600:
+            # Add user if they don't exist
+            if not user15:
+                add_user(8014153230)
+            activate_user_premium(8014153230, 1)
+            print("Successfully granted 1 day Premium to User ID 8014153230!")
+            
     except Exception as e:
         print("Failed manual premium upgrades:", e)
     
