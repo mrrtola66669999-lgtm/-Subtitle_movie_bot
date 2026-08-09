@@ -2000,15 +2000,26 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         days = int(parts[1])
         price = float(parts[2])
         
+        # Edit the message immediately to show progress and avoid Telegram button load freeze
+        try:
+            await query.edit_message_text(
+                "⏳ **កំពុងបង្កើត QR Code សម្រាប់ទូទាត់ប្រាក់... សូមរង់ចាំមួយភ្លែតបាទ!**",
+                parse_mode="Markdown"
+            )
+        except Exception:
+            pass
+        
         # 1. Generate dynamic QR using Payment System API
         api_url = f"https://www.payment-system.dev/api/v1/?type=generate_qr&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&amount={price:.2f}"
         qr_image_url = None
         txn_id = None
+        is_fallback = False
         
         try:
             import aiohttp
             async with aiohttp.ClientSession() as session:
-                async with session.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10) as response:
+                # Use a tighter timeout of 5 seconds for the API call
+                async with session.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5) as response:
                     if response.status == 201:
                         res_json = await response.json()
                         if res_json.get("status") == "success" and res_json.get("data"):
@@ -2020,6 +2031,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             
         # Fallback to static QR if API fails
         if not qr_image_url or not txn_id:
+            is_fallback = True
             txn_id = "TXN" + "".join(random.choices(string.ascii_uppercase + string.digits, k=10))
             khqr_payload = "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
             qr_image_url = f"https://api.qrserver.com/v1/create-qr-code/?size=350x350&data={urllib.parse.quote(khqr_payload)}"
@@ -2041,19 +2053,24 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         # Download the QR image locally to bypass Namecheap ModSecurity blocking Telegram's user-agent
         local_qr_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_qr.png")
         download_success = False
-        try:
-            import aiohttp
-            async with aiohttp.ClientSession() as session:
-                async with session.get(qr_image_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=15) as img_response:
-                    if img_response.status == 200:
-                        with open(local_qr_path, "wb") as f:
-                            f.write(await img_response.read())
-                        download_success = os.path.exists(local_qr_path) and os.path.getsize(local_qr_path) > 0
-        except Exception as e:
-            print(f"Failed to download QR image locally: {e}")
+        
+        # Only download locally if it is NOT the static fallback QR (qrserver.com is never blocked by Namecheap)
+        if not is_fallback:
+            try:
+                import aiohttp
+                async with aiohttp.ClientSession() as session:
+                    # Use a tighter timeout of 5 seconds for the image download
+                    async with session.get(qr_image_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5) as img_response:
+                        if img_response.status == 200:
+                            with open(local_qr_path, "wb") as f:
+                                f.write(await img_response.read())
+                            download_success = os.path.exists(local_qr_path) and os.path.getsize(local_qr_path) > 0
+            except Exception as e:
+                print(f"Failed to download QR image locally: {e}")
             
         # Delete selection text message and send photo with checkout details
-        await query.message.delete()
+        try: await query.message.delete()
+        except Exception: pass
         
         try:
             if download_success:
@@ -2066,7 +2083,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                         parse_mode="Markdown"
                     )
             else:
-                # Fallback to URL in case local download failed
+                # Fallback to URL in case local download failed or using static qrserver QR
                 checkout_msg = await context.bot.send_photo(
                     chat_id=user_id,
                     photo=qr_image_url,
