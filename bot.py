@@ -404,6 +404,7 @@ def merge_video_audio(video_path, audio_path, output_path):
 DB_FILE = "/data/users_premium.db" if os.path.exists("/data") else "users_premium.db"
 PREMIUM_PRICE_USD = 1.0
 active_payments = {}
+verifying_transactions = set()
 
 # Bakong KHQR configurations
 BAKONG_ACCOUNT_ID = "tola_chenda@bkrt"
@@ -659,70 +660,91 @@ async def call_bakong_api(khqr_string: str, txn_id: str) -> str:
 async def check_payment_and_update(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1) -> str:
     """Calls API and updates the bot UI if status changes from PENDING."""
     is_md5 = len(transaction_id) == 32
+    
+    # 1. Prevent concurrent checks for the same transaction ID
+    if transaction_id in verifying_transactions:
+        return "PENDING"
+        
+    # 2. Prevent double verification: If it's dynamic (MD5) and not in pending_payments, it was already verified
+    if is_md5:
+        pending = get_pending_payment(transaction_id)
+        if not pending:
+            return "SUCCESS"
+            
+    verifying_transactions.add(transaction_id)
     status = "PENDING"
     
-    if is_md5:
-        # Check via payment-system.dev check_md5 API
-        api_url = f"https://www.payment-system.dev/api/v1/?type=check_md5&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&md5={transaction_id}"
-        try:
-            import aiohttp
-            async with aiohttp.ClientSession() as session:
-                async with session.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10) as response:
-                    if response.status == 200:
-                        res_json = await response.json()
-                        api_status = res_json.get("status")
-                        if api_status in ["success", "paid", "SUCCESS", "PAID"]:
-                            status = "SUCCESS"
-                        elif api_status in ["failed", "expired", "FAILED", "EXPIRED"]:
-                            status = "FAILED"
-        except Exception as e:
-            print(f"Error checking payment via API: {e}")
-    else:
-        # Fallback to Bakong check by generating original khqr string
-        price_map = {1: 1.00, 3: 2.00, 7: 5.00, 30: 9.99}
-        price = price_map.get(days, 1.00)
-        khqr_string = generate_khqr_string(
-            account_id=BAKONG_ACCOUNT_ID,
-            name=BAKONG_ACCOUNT_NAME,
-            city=BAKONG_CITY,
-            amount=price,
-            txn_id=transaction_id
-        )
-        status = await call_bakong_api(khqr_string, transaction_id)
-        
-    if status == "SUCCESS":
+    try:
         if is_md5:
-            delete_pending_payment(transaction_id)
-        active_payments.pop(telegram_id, None)
-        activate_user_premium(telegram_id, days=days)
-        try:
-            await bot.delete_message(chat_id=telegram_id, message_id=message_id)
-        except Exception as e:
-            print(f"Failed to delete QR photo: {e}")
-        try:
-            await bot.send_message(
-                chat_id=telegram_id,
-                text=f"🎉 **ការទូទាត់ប្រាក់ជោគជ័យ!**\n\nសូមអបអរសាទរ! គណនីរបស់អ្នកត្រូវបានដំឡើងជា **Premium User** រយៈពេល **{days} ថ្ងៃ** រួចរាល់ហើយ។ លោកអ្នកអាចប្រើប្រាស់មុខងារ Bot ទាំងអស់បានដោយសេរី។",
-                parse_mode="Markdown"
+            # Check via payment-system.dev check_md5 API
+            api_url = f"https://www.payment-system.dev/api/v1/?type=check_md5&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&md5={transaction_id}"
+            try:
+                import aiohttp
+                async with aiohttp.ClientSession() as session:
+                    async with session.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10) as response:
+                        if response.status == 200:
+                            res_json = await response.json()
+                            api_status = res_json.get("status")
+                            if api_status in ["success", "paid", "SUCCESS", "PAID"]:
+                                status = "SUCCESS"
+                            elif api_status in ["failed", "expired", "FAILED", "EXPIRED"]:
+                                status = "FAILED"
+            except Exception as e:
+                print(f"Error checking payment via API: {e}")
+        else:
+            # Fallback to Bakong check by generating original khqr string
+            price_map = {1: 1.00, 3: 2.00, 7: 5.00, 30: 9.99}
+            price = price_map.get(days, 1.00)
+            khqr_string = generate_khqr_string(
+                account_id=BAKONG_ACCOUNT_ID,
+                name=BAKONG_ACCOUNT_NAME,
+                city=BAKONG_CITY,
+                amount=price,
+                txn_id=transaction_id
             )
-        except Exception as e:
-            print(f"Failed to send success message: {e}")
-    elif status in ["FAILED", "EXPIRED"]:
-        if is_md5:
-            delete_pending_payment(transaction_id)
-        active_payments.pop(telegram_id, None)
-        try:
-            await bot.delete_message(chat_id=telegram_id, message_id=message_id)
-        except Exception as e:
-            print(f"Failed to delete QR photo: {e}")
-        try:
-            await bot.send_message(
-                chat_id=telegram_id,
-                text=f"❌ **ការទូទាត់ប្រាក់បរាជ័យ!**\n\nស្ថានភាព៖ {status}\nសូមសាកល្បងម្តងទៀត ឬទាក់ទងមកកាន់ Support។",
-                parse_mode="Markdown"
-            )
-        except Exception as e:
-            print(f"Failed to send failure message: {e}")
+            status = await call_bakong_api(khqr_string, transaction_id)
+            
+        if status == "SUCCESS":
+            if is_md5:
+                # Double check to prevent double success message if verified concurrently
+                if not get_pending_payment(transaction_id):
+                    return "SUCCESS"
+                delete_pending_payment(transaction_id)
+            active_payments.pop(telegram_id, None)
+            activate_user_premium(telegram_id, days=days)
+            try:
+                await bot.delete_message(chat_id=telegram_id, message_id=message_id)
+            except Exception as e:
+                print(f"Failed to delete QR photo: {e}")
+            try:
+                await bot.send_message(
+                    chat_id=telegram_id,
+                    text=f"🎉 **ការទូទាត់ប្រាក់ជោគជ័យ!**\n\nសូមអបអរសាទរ! គណនីរបស់អ្នកត្រូវបានដំឡើងជា **Premium User** រយៈពេល **{days} ថ្ងៃ** រួចរាល់ហើយ។ លោកអ្នកអាចប្រើប្រាស់មុខងារ Bot ទាំងអស់បានដោយសេរី។",
+                    parse_mode="Markdown"
+                )
+            except Exception as e:
+                print(f"Failed to send success message: {e}")
+        elif status in ["FAILED", "EXPIRED"]:
+            if is_md5:
+                # Double check to prevent double failure message if processed concurrently
+                if not get_pending_payment(transaction_id):
+                    return status
+                delete_pending_payment(transaction_id)
+            active_payments.pop(telegram_id, None)
+            try:
+                await bot.delete_message(chat_id=telegram_id, message_id=message_id)
+            except Exception as e:
+                print(f"Failed to delete QR photo: {e}")
+            try:
+                await bot.send_message(
+                    chat_id=telegram_id,
+                    text=f"❌ **ការទូទាត់ប្រាក់បរាជ័យ!**\n\nស្ថានភាព៖ {status}\nសូមសាកល្បងម្តងទៀត ឬទាក់ទងមកកាន់ Support។",
+                    parse_mode="Markdown"
+                )
+            except Exception as e:
+                print(f"Failed to send failure message: {e}")
+    finally:
+        verifying_transactions.discard(transaction_id)
             
     return status
 
