@@ -2856,7 +2856,7 @@ def main():
     request_client = HTTPXRequest(connect_timeout=60, read_timeout=300, write_timeout=300)
     
     print("Starting Telegram Movie Subtitle Dubbing Bot [v1.3-gemini3.5]...")
-    application = Application.builder().token(BOT_TOKEN).request(request_client).post_init(post_init).build()
+    application = Application.builder().token(BOT_TOKEN).request(request_client).post_init(post_init).concurrent_updates(True).build()
     global_application = application
     
     # Start health check server for Render Web Service compatibility
