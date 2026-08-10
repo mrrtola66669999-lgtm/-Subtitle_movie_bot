@@ -1994,9 +1994,28 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             print("Gemini transcription failed:")
             print(traceback.format_exc())
             clean_err = str(gemini_err).strip()
-            if not clean_err:
+            
+            # Beautify common API errors for Cambodian users
+            if "RESOURCE_EXHAUSTED" in clean_err or "429" in clean_err or "QuotaFailure" in clean_err:
+                clean_err = (
+                    "កូតា API Key ឥតគិតថ្លៃរួមរបស់ Bot ត្រូវបានប្រើប្រាស់អស់ហើយសម្រាប់ថ្ងៃនេះ (Quota Exceeded)។\n\n"
+                    "💡 *អនុសាសន៍៖* សូមបងប្រើប្រាស់បញ្ជា `/setkey <API_KEY_របស់បង>` ដើម្បីកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បង (បង្កើតដោយឥតគិតថ្លៃ ១០០% ក្នុងរយៈពេល ១ នាទីតាម [Google AI Studio](https://aistudio.google.com/)) ដើម្បីទទួលបានល្បឿនលឿនបំផុត និងមានកូតាផ្ទាល់ខ្លួនប្រើប្រាស់មិនកំណត់បាទ។"
+                )
+            elif "PERMISSION_DENIED" in clean_err or "403" in clean_err:
+                clean_err = (
+                    "គម្រោង API Key នេះត្រូវបានបដិសេធសិទ្ធិចូលប្រើប្រាស់ដោយ Google (Permission Denied)។\n\n"
+                    "💡 *អនុសាសន៍៖* សូមបងប្រើប្រាស់បញ្ជា `/setkey <API_KEY_របស់បង>` ដើម្បីកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បង (បង្កើតដោយឥតគិតថ្លៃ ១០០% ក្នុងរយៈពេល ១ នាទីតាម [Google AI Studio](https://aistudio.google.com/)) ដើម្បីចៀសវាងការប៉ះពាល់ពី Key រួមរបស់ Bot បាទ។"
+                )
+            elif not clean_err:
                 clean_err = "ប្រព័ន្ធមិនអាចភ្ជាប់ទៅកាន់ Google Cloud បានទេ (Timeout)។ សូមព្យាយាមចុចម្ដងទៀត។"
-            await transcribe_msg.edit_text(f"⚠️ ការបង្កើត SRT ដោយស្វ័យប្រវត្តតាមរយៈ Gemini បរាជ័យ៖ {clean_err}\n\n👉 សូមបងផ្ញើ File SRT មកដោយដៃវិញបាទ។")
+                
+            await transcribe_msg.edit_text(
+                f"⚠️ **ការបង្កើត SRT ដោយស្វ័យប្រវត្តតាមរយៈ Gemini បរាជ័យ៖**\n\n"
+                f"{clean_err}\n\n"
+                f"👉 ឬបងអាចផ្ញើ File SRT មកដោយដៃវិញបាទ។",
+                parse_mode="Markdown",
+                disable_web_page_preview=True
+            )
             return
 
     # PAYMENT HANDLERS
