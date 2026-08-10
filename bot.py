@@ -693,7 +693,7 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
                 print(f"Error checking payment via API: {e}")
         else:
             # Fallback to Bakong check by generating original khqr string
-            price_map = {1: 1.00, 3: 2.00, 7: 5.00, 30: 9.99}
+            price_map = {1: 1.00, 3: 2.00, 9: 5.00, 30: 9.99}
             price = price_map.get(days, 1.00)
             khqr_string = generate_khqr_string(
                 account_id=BAKONG_ACCOUNT_ID,
@@ -2008,7 +2008,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         keyboard = [
             [InlineKeyboardButton(text="📅 ១ ថ្ងៃ ($1.00)", callback_data="buy_pack:1:1.00")],
             [InlineKeyboardButton(text="📅 ៣ ថ្ងៃ ($2.00)", callback_data="buy_pack:3:2.00")],
-            [InlineKeyboardButton(text="📅 ៧ ថ្ងៃ ($5.00)", callback_data="buy_pack:7:5.00")],
+            [InlineKeyboardButton(text="📅 ៩ ថ្ងៃ ($5.00)", callback_data="buy_pack:9:5.00")],
             [InlineKeyboardButton(text="📅 ១ ខែ ($9.99)", callback_data="buy_pack:30:9.99")],
             [InlineKeyboardButton(text="🔙 ត្រឡប់ក្រោយ", callback_data="back_to_start")]
         ]
@@ -2517,7 +2517,7 @@ async def payment_webhook(request: Request):
                     if amount_val >= 9.99:
                         days = 30
                     elif amount_val >= 5.0:
-                        days = 7
+                        days = 9
                     elif amount_val >= 2.0:
                         days = 3
                     elif amount_val >= 1.0:
