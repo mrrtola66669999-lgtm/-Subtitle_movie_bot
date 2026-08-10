@@ -1416,7 +1416,7 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
             
             keyboard_gemini = [
                 [
-                    InlineKeyboardButton("🌐 បើក Google Gemini Web", url="https://gemini.google.com/")
+                    InlineKeyboardButton("🤖 Bot ទាញយកវីដេអូ", url="https://t.me/Downloadvideopro168_bot")
                 ]
             ]
             reply_markup_gemini = InlineKeyboardMarkup(keyboard_gemini)
