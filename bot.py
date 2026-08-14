@@ -2818,7 +2818,7 @@ def main():
             activate_user_premium(8014153230, 1)
             print("Successfully granted 1 day Premium to User ID 8014153230!")
             
-        # User 16: 8188275889 (3 days)
+        # User 16: 8188275889 (3 days - renewed Aug 14)
         user16 = get_user(8188275889)
         # Only activate or reset premium to 3 days if they aren't already premium with more than 2 days left
         if not user16 or not user16.get("is_premium") or (user16.get("premium_until") or 0) < now + 2 * 86400:
