@@ -1825,7 +1825,8 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 else:
                     rem_str = f"{m} នាទី"
             
-            lines.append(f"{idx}. [User {tg_id}](tg://user?id={tg_id}) ៖ នៅសល់ `{rem_str}`")
+            label = "Admin" if tg_id == 1043240083 else "User"
+            lines.append(f"{idx}. [{label} {tg_id}](tg://user?id={tg_id}) ៖ នៅសល់ `{rem_str}`")
             
         full_text = "📋 **បញ្ជីគណនី Premium ដែលកំពុងមានសុពលភាព ៖**\n\n"
         message_chunk = ""
