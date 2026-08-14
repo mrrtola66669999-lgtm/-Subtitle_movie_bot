@@ -2592,16 +2592,13 @@ async def post_init(application: Application) -> None:
         # Register Bot Commands Menu
         from telegram import BotCommand, BotCommandScopeChat
         
-        # Default commands for all users
-        default_commands = [
-            BotCommand("start", "🤖 ចាប់ផ្តើមប្រើប្រាស់ Bot"),
-            BotCommand("quota", "📊 ពិនិត្យកូតាប្រចាំថ្ងៃ"),
-            BotCommand("setkey", "🔑 កំណត់ API Key ផ្ទាល់ខ្លួន"),
-            BotCommand("delkey", "🗑️ លុប API Key ផ្ទាល់ខ្លួន")
-        ]
-        await application.bot.set_my_commands(default_commands)
+        # Clear default commands for all users (hides the Menu button for everyone else)
+        try:
+            await application.bot.delete_my_commands()
+        except Exception as delete_err:
+            print(f"Failed to delete default commands: {delete_err}")
         
-        # Admin-only commands menu
+        # Admin-only commands menu (shows the Menu button ONLY to the admin)
         admin_commands = [
             BotCommand("start", "🤖 ចាប់ផ្តើមប្រើប្រាស់ Bot"),
             BotCommand("quota", "📊 ពិនិត្យកូតាប្រចាំថ្ងៃ"),
