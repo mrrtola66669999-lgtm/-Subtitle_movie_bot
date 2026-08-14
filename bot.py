@@ -2837,6 +2837,17 @@ def main():
         except Exception as adjust_err:
             print(f"Failed to adjust User ID 1967360139: {adjust_err}")
             
+        # Adjust User 648541281 to exactly 29 days remaining (run once on startup)
+        try:
+            conn = sqlite3.connect(DB_FILE)
+            cursor = conn.cursor()
+            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = 648541281", (now + 29 * 86400,))
+            conn.commit()
+            conn.close()
+            print("Successfully adjusted User ID 648541281 to 29 days Premium.")
+        except Exception as adjust_err2:
+            print(f"Failed to adjust User ID 648541281: {adjust_err2}")
+            
     except Exception as e:
         print("Failed manual premium upgrades:", e)
     
