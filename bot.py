@@ -1869,8 +1869,8 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             
         custom_key = db_user.get("custom_api_key")
         
-        # Enforce quota check (exempt Admin 1043240083 from the daily limit)
-        if user_id != 1043240083 and usage_count >= 15 and not (custom_key and custom_key.strip()):
+        # Enforce quota check (max 15 times per user per day including Admin)
+        if usage_count >= 15 and not (custom_key and custom_key.strip()):
             await query.message.reply_text(
                 "⚠️ **បងបានប្រើប្រាស់អស់កូតា ១៥ ដងសម្រាប់ថ្ងៃនេះហើយ!**\n\n"
                 "👉 បងអាចកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈបញ្ជា៖ `/setkey <API_KEY_របស់បង>` ដើម្បីបន្តប្រើប្រាស់បន្ថែមភ្លាមៗ។\n"
@@ -1898,10 +1898,10 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         # 2. Admin's primary paid key (GEMINI_API_KEY)
         # 3. Admin's backup pool keys (GEMINI_API_KEY_POOL)
         # Build the prioritized list of keys to try:
-        # If Admin or under 15 uses -> Try admin's primary key first!
+        # If under 15 uses -> Try admin's primary key first!
         # Otherwise -> Try custom key first, fallback to backup pool.
         keys_to_try = []
-        if user_id == 1043240083 or usage_count < 15:
+        if usage_count < 15:
             if admin_primary and admin_primary.strip():
                 keys_to_try.append((admin_primary.strip(), True))
             if custom_key and custom_key.strip():
@@ -2023,18 +2023,12 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                     srt_file.write(srt_text)
                     
                 if is_admin_used:
-                    if user_id != 1043240083:
-                        new_count = usage_count + 1
-                        update_user_quota(user_id, new_count, current_date)
-                        caption_text = (
-                            f"📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**\n"
-                            f"*(ថ្ងៃនេះបងប្រើអស់ {new_count}/15 ដង | ថ្ងៃស្អែកបងអាចបន្តប្រើកូតាឥតគិតថ្លៃបានឡើងវិញបាទ)*"
-                        )
-                    else:
-                        caption_text = (
-                            f"📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**\n"
-                            f"*(ដកចេញពី API Key រួមរបស់ប្រព័ន្ធ Bot)*"
-                        )
+                    new_count = usage_count + 1
+                    update_user_quota(user_id, new_count, current_date)
+                    caption_text = (
+                        f"📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**\n"
+                        f"*(ថ្ងៃនេះបងប្រើអស់ {new_count}/15 ដង | ថ្ងៃស្អែកបងអាចបន្តប្រើកូតាឥតគិតថ្លៃបានឡើងវិញបាទ)*"
+                    )
                 else:
                     caption_text = (
                         f"📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**\n"
