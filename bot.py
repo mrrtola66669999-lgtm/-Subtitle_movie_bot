@@ -1530,17 +1530,34 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     is_prem = is_user_premium(user_id)
     
+    # Check if user sent a payment keyword or receipt upload
+    is_payment_keyword = False
+    if update.message.text:
+        text_lower = update.message.text.lower()
+        payment_words = ["បង់", "លុយ", "រួច", "ហើយ", "ផ្ទេរ", "វេរ", "aba", "bakong", "paid", "done", "verify", "success", "ផ្ទៀងផ្ទាត់"]
+        if any(word in text_lower for word in payment_words):
+            is_payment_keyword = True
+            
+    is_receipt_upload = bool(update.message.photo or update.message.document)
+    
     # Strictly allow ONLY Premium (paid) users to access the bot features
     if not is_prem:
-        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
-        reply_markup = InlineKeyboardMarkup(keyboard)
-        await update.message.reply_text(
-            "⚠️ **សូមទិញគម្រោង Premium ដើម្បីប្រើប្រាស់មុខងារនេះ!**\n\n"
-            "មុខងារសម្រាយវីដេអូត្រូវបានចាក់សោសម្រាប់តែ Premium Member ប៉ុណ្ណោះ។ "
-            "សូមចុចប៊ូតុងខាងក្រោមដើម្បីទូទាត់ប្រាក់ទិញគម្រោង Premium ៖",
-            reply_markup=reply_markup,
-            parse_mode="Markdown"
-        )
+        if is_payment_keyword or is_receipt_upload:
+            await update.message.reply_text(
+                "⚠️ **ប្រសិនបើលោកអ្នកបានផ្ទេរប្រាក់រួចរាល់ហើយ សូមប្រញាប់ចុចប៊ូតុង «✅ ផ្ទៀងផ្ទាត់ (Verify)» នៅខាងក្រោមរូបភាព QR កូដ ដែលលោកអ្នកទើបតែបង្កើតឡើង ដើម្បីឱ្យ Bot ដំណើរការបើកគម្រោងជូនបាទបង!**\n\n"
+                "*(ចំណាំ៖ ប្រសិនបើផ្ទាំង QR កូដនោះបានហួសកំណត់ ២០ នាទី ឬបាត់ពីផ្ទាំងឆាតហើយ សូមចុច Command /start ឡើងវិញដើម្បីបង្កើត QR ថ្មី រួចទើបចុច ផ្ទៀងផ្ទាត់ ជាមួយលេខប្រតិបត្តិការចាស់របស់លោកអ្នកបាទបង)*",
+                parse_mode="Markdown"
+            )
+        else:
+            keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
+            reply_markup = InlineKeyboardMarkup(keyboard)
+            await update.message.reply_text(
+                "⚠️ **សូមទិញគម្រោង Premium ដើម្បីប្រើប្រាស់មុខងារនេះ!**\n\n"
+                "មុខងារសម្រាយវីដេអូត្រូវបានចាក់សោសម្រាប់តែ Premium Member ប៉ុណ្ណោះ។ "
+                "សូមចុចប៊ូតុងខាងក្រោមដើម្បីទូទាត់ប្រាក់ទិញគម្រោង Premium ៖",
+                reply_markup=reply_markup,
+                parse_mode="Markdown"
+            )
         return
 
     if user_id not in user_data:
