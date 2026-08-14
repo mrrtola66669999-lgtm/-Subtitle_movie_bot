@@ -2699,7 +2699,7 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         premium_users = cursor.fetchone()[0]
         
         # Active users today
-        cursor.execute("SELECT COUNT(*) FROM users WHERE last_use_date = ? OR usage_count > 0", (current_date,))
+        cursor.execute("SELECT COUNT(*) FROM users WHERE last_use_date = ?", (current_date,))
         active_today = cursor.fetchone()[0]
         
         conn.close()
