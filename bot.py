@@ -2373,6 +2373,34 @@ global_application = None
 def read_root():
     return "Bot is running!"
 
+@app.get("/debug-db")
+def debug_db():
+    import os, sqlite3
+    db_path = DB_FILE
+    exists = os.path.exists(db_path)
+    data_folder_exists = os.path.exists("/data")
+    
+    users = []
+    if exists:
+        try:
+            conn = sqlite3.connect(db_path)
+            conn.row_factory = sqlite3.Row
+            cursor = conn.cursor()
+            cursor.execute("SELECT telegram_id, is_premium, premium_until, usage_count FROM users")
+            rows = cursor.fetchall()
+            for r in rows:
+                users.append(dict(r))
+            conn.close()
+        except Exception as e:
+            users = str(e)
+            
+    return {
+        "db_file_path": db_path,
+        "db_file_exists": exists,
+        "data_folder_exists": data_folder_exists,
+        "premium_users": users
+    }
+
 @app.get("/debug-files")
 def debug_files():
     try:
