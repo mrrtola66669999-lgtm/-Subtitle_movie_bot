@@ -1431,7 +1431,7 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
                     caption=(
                         "🎵 **នេះជា File សំឡេងដើមនៃវីដេអូរបស់បង!**\n\n"
                         "👉 បងអាចចុចប៊ូតុងខាងក្រោមដើម្បីបើក Google Gemini រួចផ្ទុក (Upload) File MP3 នេះចូលទៅកាន់ Gemini រួចសរសេរសុំវាថា ៖\n"
-                        "`បកប្រែជាអត្ថបទ Subtitle SRT ខ្មែរ ហើយដាក់ Tag (ប្រុស) ឬ (ស្រី) ឱ្យតួអង្គផង`"
+                        "`បកប្រែជាអត្ថបទ Subtitle SRT ខ្មែរ ហើយដាក់ Tag (ប្រុស) ឬ (ស្រី) ឱ្យត្រូវតាមអ្នកនិយាយ`"
                     ),
                     reply_markup=reply_markup_gemini,
                     parse_mode="Markdown",
