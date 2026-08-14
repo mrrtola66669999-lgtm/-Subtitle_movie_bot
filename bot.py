@@ -1758,6 +1758,69 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
     user_id = query.from_user.id
     data = query.data
     
+    if data == "view_premium_list":
+        if user_id != 1043240083:
+            try:
+                await query.answer("⚠️ គ្មានសិទ្ធិចូលប្រើប្រាស់ឡើយ។", show_alert=True)
+            except Exception:
+                pass
+            return
+            
+        # Fetch premium users
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        now = int(time.time())
+        cursor.execute("""
+            SELECT telegram_id, premium_until FROM users 
+            WHERE is_premium = 1 AND (premium_until > ? OR premium_until = 0 OR premium_until IS NULL)
+            ORDER BY premium_until ASC
+        """, (now,))
+        rows = cursor.fetchall()
+        conn.close()
+        
+        if not rows:
+            await query.message.reply_text("❌ គ្មានគណនី Premium សកម្មឡើយបាទ។")
+            return
+            
+        # Format list
+        lines = []
+        for idx, (tg_id, expiry) in enumerate(rows, 1):
+            if expiry == 0 or expiry is None:
+                rem_str = "ពេញជីវិត (Lifetime)"
+            else:
+                diff = expiry - now
+                if diff <= 0:
+                    continue
+                d = diff // 86400
+                h = (diff % 86400) // 3600
+                m = (diff % 3600) // 60
+                if d > 0:
+                    rem_str = f"{d} ថ្ងៃ {h} ម៉ោង"
+                elif h > 0:
+                    rem_str = f"{h} ម៉ោង {m} នាទី"
+                else:
+                    rem_str = f"{m} នាទី"
+            
+            lines.append(f"{idx}. [User {tg_id}](tg://user?id={tg_id}) ៖ នៅសល់ `{rem_str}`")
+            
+        full_text = "📋 **បញ្ជីគណនី Premium ដែលកំពុងមានសុពលភាព ៖**\n\n"
+        message_chunk = ""
+        chunks = []
+        
+        for line in lines:
+            if len(full_text + message_chunk + line + "\n") > 4000:
+                chunks.append(full_text + message_chunk)
+                message_chunk = line + "\n"
+                full_text = ""
+            else:
+                message_chunk += line + "\n"
+        if message_chunk:
+            chunks.append(full_text + message_chunk)
+            
+        for chunk in chunks:
+            await query.message.reply_text(chunk, parse_mode="Markdown")
+        return
+        
     if user_id not in user_data:
         user_data[user_id] = {"video": None, "srt_text": None, "messages_to_delete": []}
         
@@ -2701,12 +2764,16 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
         conn.close()
         
+        keyboard = [[InlineKeyboardButton("📋 មើលបញ្ជីអ្នកប្រើប្រាស់ Premium", callback_data="view_premium_list")]]
+        reply_markup = InlineKeyboardMarkup(keyboard)
+        
         await update.message.reply_text(
             f"📊 **របាយការណ៍ស្ថិតិប្រើប្រាស់ Bot ៖**\n\n"
             f"👥 គណនីចុះឈ្មោះសរុប ៖ `{total_users} នាក់`\n"
             f"👑 គណនី Premium ៖ `{premium_users} នាក់`\n"
             f"⚡ សកម្មក្នុងថ្ងៃនេះ ៖ `{active_today} នាក់`\n"
             f"📅 ថ្ងៃនេះ ៖ `{current_date}`",
+            reply_markup=reply_markup,
             parse_mode="Markdown"
         )
     except Exception as e:
