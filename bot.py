@@ -2151,7 +2151,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             f"💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium ({days} ថ្ងៃ)**\n\n"
             f"💵 តម្លៃ៖ **${price:.2f} USD** (ប្រើប្រាស់បាន {days} ថ្ងៃ)\n"
             f"🆔 លេខប្រតិបត្តិការ (Txn ID)៖ `{txn_id}`\n\n"
-            "👇 សូមស្កេនរូបភាព QR ខាងក្រោមដើម្បីបង់ប្រាក់៖"
+            "👆 សូមស្កេនរូបភាព QR ខាងលើនេះដើម្បីបង់ប្រាក់ ៖"
         )
         keyboard = [
             [
