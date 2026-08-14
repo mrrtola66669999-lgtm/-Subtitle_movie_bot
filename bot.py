@@ -802,9 +802,20 @@ def start_payment_polling(telegram_id: int, transaction_id: str, message_id: int
 def cancel_active_payment(telegram_id: int):
     """Cancels any background polling tasks for the user."""
     if telegram_id in active_payments:
-        task = active_payments[telegram_id]["task"]
-        task.cancel()
-        del active_payments[telegram_id]
+        payment = active_payments[telegram_id]
+        if isinstance(payment, dict):
+            if "task" in payment:
+                try:
+                    payment["task"].cancel()
+                except Exception:
+                    pass
+            txn_id = payment.get("txn_id")
+            if txn_id and len(txn_id) == 32:
+                try:
+                    delete_pending_payment(txn_id)
+                except Exception:
+                    pass
+        active_payments.pop(telegram_id, None)
 
 async def trigger_manual_check(telegram_id: int, transaction_id: str, message_id: int, bot) -> bool:
     """Wakes up the sleeping background task to run check immediately."""
