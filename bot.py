@@ -650,11 +650,7 @@ async def call_bakong_api(khqr_string: str, txn_id: str) -> str:
     except Exception as e:
         print(f"Error calling Bakong API: {e}")
         
-    # 2. Simulation fallback (3 clicks = success for testing/developer convenience)
-    count = test_check_counts.get(txn_id, 0) + 1
-    test_check_counts[txn_id] = count
-    if count >= 3:
-        return "SUCCESS"
+    # Return PENDING if API check failed or returned unpaid
     return "PENDING"
 
 async def check_payment_and_update(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1) -> str:
@@ -2833,6 +2829,17 @@ def main():
             conn.commit()
             conn.close()
             print("Successfully set 3 days Premium to User ID 1752951850!")
+            
+        # Adjust User 1967360139 to exactly 20 days remaining (run once on startup)
+        try:
+            conn = sqlite3.connect(DB_FILE)
+            cursor = conn.cursor()
+            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = 1967360139", (now + 20 * 86400,))
+            conn.commit()
+            conn.close()
+            print("Successfully adjusted User ID 1967360139 to 20 days Premium.")
+        except Exception as adjust_err:
+            print(f"Failed to adjust User ID 1967360139: {adjust_err}")
             
     except Exception as e:
         print("Failed manual premium upgrades:", e)
