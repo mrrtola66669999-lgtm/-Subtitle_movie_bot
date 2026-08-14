@@ -2693,8 +2693,9 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         cursor.execute("SELECT COUNT(*) FROM users")
         total_users = cursor.fetchone()[0]
         
-        # Premium users
-        cursor.execute("SELECT COUNT(*) FROM users WHERE is_premium = 1")
+        # Premium users (excluding expired ones)
+        now = int(time.time())
+        cursor.execute("SELECT COUNT(*) FROM users WHERE is_premium = 1 AND (premium_until > ? OR premium_until = 0 OR premium_until IS NULL)", (now,))
         premium_users = cursor.fetchone()[0]
         
         # Active users today
