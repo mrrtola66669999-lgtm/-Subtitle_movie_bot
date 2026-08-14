@@ -544,22 +544,9 @@ def add_user(telegram_id: int):
     conn.close()
 
 def activate_user_premium(telegram_id: int, days: int = 1):
-    """Activates or extends premium status for a user by a number of days."""
-    user = get_user(telegram_id)
+    """Activates premium status for a user starting from now (no accumulation)."""
     now = int(time.time())
-    
-    current_expiry = 0
-    if user:
-        current_expiry = user.get("premium_until", 0)
-        if current_expiry is None:
-            current_expiry = 0
-        
-    if current_expiry > now:
-        # User is already premium, extend their subscription!
-        new_expiry = current_expiry + (days * 86400)
-    else:
-        # User is expired or new, start subscription from now!
-        new_expiry = now + (days * 86400)
+    new_expiry = now + (days * 86400)
         
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
