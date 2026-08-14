@@ -2806,17 +2806,13 @@ def main():
         print("Successfully cleaned up expired manual users from database.")
         
         # User 16: 8188275889 (3 days - renewed Aug 14)
-        user16 = get_user(8188275889)
-        if not user16 or not user16.get("is_premium") or (user16.get("premium_until") or 0) < now + 2 * 86400:
-            if not user16:
-                add_user(8188275889)
-            conn = sqlite3.connect(DB_FILE)
-            cursor = conn.cursor()
-            # Explicitly set premium_until to now + 3 days to prevent accumulation on restarts
-            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + 3 * 86400, 8188275889))
-            conn.commit()
-            conn.close()
-            print("Successfully set 3 days Premium to User ID 8188275889!")
+        add_user(8188275889)
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + 3 * 86400, 8188275889))
+        conn.commit()
+        conn.close()
+        print("Successfully set 3 days Premium to User ID 8188275889!")
             
         # User 19: 1752951850 (3 days - renewed Aug 14)
         user19 = get_user(1752951850)
