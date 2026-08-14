@@ -2910,4 +2910,5 @@ def main():
     application.run_polling()
 
 if __name__ == '__main__':
+    # Trigger rebuild on Render to load env vars
     main()
