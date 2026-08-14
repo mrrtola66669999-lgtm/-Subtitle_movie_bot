@@ -2588,8 +2588,31 @@ async def post_init(application: Application) -> None:
         await application.bot.set_my_description(description=description_text)
         await application.bot.set_my_short_description(short_description=short_description_text)
         print("Bot description and short description updated successfully.")
+        
+        # Register Bot Commands Menu
+        from telegram import BotCommand, BotCommandScopeChat
+        
+        # Default commands for all users
+        default_commands = [
+            BotCommand("start", "🤖 ចាប់ផ្តើមប្រើប្រាស់ Bot"),
+            BotCommand("quota", "📊 ពិនិត្យកូតាប្រចាំថ្ងៃ"),
+            BotCommand("setkey", "🔑 កំណត់ API Key ផ្ទាល់ខ្លួន"),
+            BotCommand("delkey", "🗑️ លុប API Key ផ្ទាល់ខ្លួន")
+        ]
+        await application.bot.set_my_commands(default_commands)
+        
+        # Admin-only commands menu
+        admin_commands = [
+            BotCommand("start", "🤖 ចាប់ផ្តើមប្រើប្រាស់ Bot"),
+            BotCommand("quota", "📊 ពិនិត្យកូតាប្រចាំថ្ងៃ"),
+            BotCommand("setkey", "🔑 កំណត់ API Key ផ្ទាល់ខ្លួន"),
+            BotCommand("delkey", "🗑️ លុប API Key ផ្ទាល់ខ្លួន"),
+            BotCommand("stats", "📈 ពិនិត្យស្ថិតិប្រព័ន្ធ (Admin Only)")
+        ]
+        await application.bot.set_my_commands(admin_commands, scope=BotCommandScopeChat(chat_id=1043240083))
+        print("Bot commands registered successfully for default and admin scope.")
     except Exception as e:
-        print(f"Failed to set bot descriptions: {e}")
+        print(f"Failed to set bot descriptions or commands: {e}")
 
 async def set_key_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Saves user's custom Gemini API key to DB."""
