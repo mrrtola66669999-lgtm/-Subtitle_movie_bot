@@ -2794,195 +2794,45 @@ def main():
         import time
         now = int(time.time())
         
-        # User 1: 8771523080 (7 days)
-        user = get_user(8771523080)
-        # Only activate or reset premium to 7 days if they aren't already premium with more than 6 days left
-        if not user or not user.get("is_premium") or (user.get("premium_until") or 0) < now + 6 * 86400:
-            # Add user if they don't exist
-            if not user:
-                add_user(8771523080)
-            activate_user_premium(8771523080, 7)
-            print("Successfully granted 7 days Premium to User ID 8771523080!")
-            
-        # User 2: 829340907 (1 day)
-        user2 = get_user(829340907)
-        # Only activate or reset premium to 1 day if they aren't already premium with more than 12 hours left
-        if not user2 or not user2.get("is_premium") or (user2.get("premium_until") or 0) < now + 12 * 3600:
-            # Add user if they don't exist
-            if not user2:
-                add_user(829340907)
-            activate_user_premium(829340907, 1)
-            print("Successfully granted 1 day Premium to User ID 829340907!")
-            
-        # User 3: 6802440927 (3 days)
-        user3 = get_user(6802440927)
-        # Only activate or reset premium to 3 days if they aren't already premium with more than 2 days left
-        if not user3 or not user3.get("is_premium") or (user3.get("premium_until") or 0) < now + 2 * 86400:
-            # Add user if they don't exist
-            if not user3:
-                add_user(6802440927)
-            activate_user_premium(6802440927, 3)
-            print("Successfully granted 3 days Premium to User ID 6802440927!")
-            
-        # User 4: 136861781 (1 day)
-        user4 = get_user(136861781)
-        # Only activate or reset premium to 1 day if they aren't already premium with more than 12 hours left
-        if not user4 or not user4.get("is_premium") or (user4.get("premium_until") or 0) < now + 12 * 3600:
-            # Add user if they don't exist
-            if not user4:
-                add_user(136861781)
-            activate_user_premium(136861781, 1)
-            print("Successfully granted 1 day Premium to User ID 136861781!")
-            
-        # User 5: 8331716896 (3 days)
-        user5 = get_user(8331716896)
-        # Only activate or reset premium to 3 days if they aren't already premium with more than 2 days left
-        if not user5 or not user5.get("is_premium") or (user5.get("premium_until") or 0) < now + 2 * 86400:
-            # Add user if they don't exist
-            if not user5:
-                add_user(8331716896)
-            activate_user_premium(8331716896, 3)
-            print("Successfully granted 3 days Premium to User ID 8331716896!")
-            
-        # User 6: 5453275202 (3 days)
-        user6 = get_user(5453275202)
-        # Only activate or reset premium to 3 days if they aren't already premium with more than 2 days left
-        if not user6 or not user6.get("is_premium") or (user6.get("premium_until") or 0) < now + 2 * 86400:
-            # Add user if they don't exist
-            if not user6:
-                add_user(5453275202)
-            activate_user_premium(5453275202, 3)
-            print("Successfully granted 3 days Premium to User ID 5453275202!")
-            
-        # User 7: 1017551195 (1 day)
-        user7 = get_user(1017551195)
-        # Only activate or reset premium to 1 day if they aren't already premium with more than 12 hours left
-        if not user7 or not user7.get("is_premium") or (user7.get("premium_until") or 0) < now + 12 * 3600:
-            # Add user if they don't exist
-            if not user7:
-                add_user(1017551195)
-            activate_user_premium(1017551195, 1)
-            print("Successfully granted 1 day Premium to User ID 1017551195!")
-            
-        # User 8: 6294415862 (3 days)
-        user8 = get_user(6294415862)
-        # Only activate or reset premium to 3 days if they aren't already premium with more than 2 days left
-        if not user8 or not user8.get("is_premium") or (user8.get("premium_until") or 0) < now + 2 * 86400:
-            # Add user if they don't exist
-            if not user8:
-                add_user(6294415862)
-            activate_user_premium(6294415862, 3)
-            print("Successfully granted 3 days Premium to User ID 6294415862!")
-            
-        # User 9: 8407485012 (1 day)
-        user9 = get_user(8407485012)
-        # Only activate or reset premium to 1 day if they aren't already premium with more than 12 hours left
-        if not user9 or not user9.get("is_premium") or (user9.get("premium_until") or 0) < now + 12 * 3600:
-            # Add user if they don't exist
-            if not user9:
-                add_user(8407485012)
-            activate_user_premium(8407485012, 1)
-            print("Successfully granted 1 day Premium to User ID 8407485012!")
-            
-        # User 10: 876024093 (3 days)
-        user10 = get_user(876024093)
-        # Only activate or reset premium to 3 days if they aren't already premium with more than 2 days left
-        if not user10 or not user10.get("is_premium") or (user10.get("premium_until") or 0) < now + 2 * 86400:
-            # Add user if they don't exist
-            if not user10:
-                add_user(876024093)
-            activate_user_premium(876024093, 3)
-            print("Successfully granted 3 days Premium to User ID 876024093!")
-            
-        # User 11: 1233072676 (3 days)
-        user11 = get_user(1233072676)
-        # Only activate or reset premium to 3 days if they aren't already premium with more than 2 days left
-        if not user11 or not user11.get("is_premium") or (user11.get("premium_until") or 0) < now + 2 * 86400:
-            # Add user if they don't exist
-            if not user11:
-                add_user(1233072676)
-            activate_user_premium(1233072676, 3)
-            print("Successfully granted 3 days Premium to User ID 1233072676!")
-            
-        # User 12: 6259201140 (3 days)
-        user12 = get_user(6259201140)
-        # Only activate or reset premium to 3 days if they aren't already premium with more than 2 days left
-        if not user12 or not user12.get("is_premium") or (user12.get("premium_until") or 0) < now + 2 * 86400:
-            # Add user if they don't exist
-            if not user12:
-                add_user(6259201140)
-            activate_user_premium(6259201140, 3)
-            print("Successfully granted 3 days Premium to User ID 6259201140!")
-            
-        # User 13: 8737116544 (1 day)
-        user13 = get_user(8737116544)
-        # Only activate or reset premium to 1 day if they aren't already premium with more than 12 hours left
-        if not user13 or not user13.get("is_premium") or (user13.get("premium_until") or 0) < now + 12 * 3600:
-            # Add user if they don't exist
-            if not user13:
-                add_user(8737116544)
-            activate_user_premium(8737116544, 1)
-            print("Successfully granted 1 day Premium to User ID 8737116544!")
-            
-        # User 14: 1496387205 (3 days)
-        user14 = get_user(1496387205)
-        # Only activate or reset premium to 3 days if they aren't already premium with more than 2 days left
-        if not user14 or not user14.get("is_premium") or (user14.get("premium_until") or 0) < now + 2 * 86400:
-            # Add user if they don't exist
-            if not user14:
-                add_user(1496387205)
-            activate_user_premium(1496387205, 3)
-            print("Successfully granted 3 days Premium to User ID 1496387205!")
-            
-        # User 15: 8014153230 (1 day)
-        user15 = get_user(8014153230)
-        # Only activate or reset premium to 1 day if they aren't already premium with more than 12 hours left
-        if not user15 or not user15.get("is_premium") or (user15.get("premium_until") or 0) < now + 12 * 3600:
-            # Add user if they don't exist
-            if not user15:
-                add_user(8014153230)
-            activate_user_premium(8014153230, 1)
-            print("Successfully granted 1 day Premium to User ID 8014153230!")
-            
+        # One-off database cleanup for manual users who have expired (run once on startup)
+        expired_manual_ids = [
+            8771523080, 829340907, 6802440927, 136861781, 8331716896,
+            5453275202, 1017551195, 6294415862, 8407485012, 876024093,
+            1233072676, 6259201140, 8737116544, 1496387205, 8014153230,
+            5374417847, 1509493493
+        ]
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        for uid in expired_manual_ids:
+            cursor.execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (uid,))
+        conn.commit()
+        conn.close()
+        print("Successfully cleaned up expired manual users from database.")
+        
         # User 16: 8188275889 (3 days - renewed Aug 14)
         user16 = get_user(8188275889)
-        # Only activate or reset premium to 3 days if they aren't already premium with more than 2 days left
         if not user16 or not user16.get("is_premium") or (user16.get("premium_until") or 0) < now + 2 * 86400:
-            # Add user if they don't exist
             if not user16:
                 add_user(8188275889)
-            activate_user_premium(8188275889, 3)
-            print("Successfully granted 3 days Premium to User ID 8188275889!")
+            conn = sqlite3.connect(DB_FILE)
+            cursor = conn.cursor()
+            # Explicitly set premium_until to now + 3 days to prevent accumulation on restarts
+            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + 3 * 86400, 8188275889))
+            conn.commit()
+            conn.close()
+            print("Successfully set 3 days Premium to User ID 8188275889!")
             
-        # User 17: 5374417847 (3 days)
-        user17 = get_user(5374417847)
-        # Only activate or reset premium to 3 days if they aren't already premium with more than 2 days left
-        if not user17 or not user17.get("is_premium") or (user17.get("premium_until") or 0) < now + 2 * 86400:
-            # Add user if they don't exist
-            if not user17:
-                add_user(5374417847)
-            activate_user_premium(5374417847, 3)
-            print("Successfully granted 3 days Premium to User ID 5374417847!")
-            
-        # User 18: 1509493493 (2 days)
-        user18 = get_user(1509493493)
-        # Only activate or reset premium to 2 days if they aren't already premium with more than 1 day left
-        if not user18 or not user18.get("is_premium") or (user18.get("premium_until") or 0) < now + 1 * 86400:
-            # Add user if they don't exist
-            if not user18:
-                add_user(1509493493)
-            activate_user_premium(1509493493, 2)
-            print("Successfully granted 2 days Premium to User ID 1509493493!")
-            
-        # User 19: 1752951850 (3 days)
+        # User 19: 1752951850 (3 days - renewed Aug 14)
         user19 = get_user(1752951850)
-        # Only activate or reset premium to 3 days if they aren't already premium with more than 2 days left
         if not user19 or not user19.get("is_premium") or (user19.get("premium_until") or 0) < now + 2 * 86400:
-            # Add user if they don't exist
             if not user19:
                 add_user(1752951850)
-            activate_user_premium(1752951850, 3)
-            print("Successfully granted 3 days Premium to User ID 1752951850!")
+            conn = sqlite3.connect(DB_FILE)
+            cursor = conn.cursor()
+            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + 3 * 86400, 1752951850))
+            conn.commit()
+            conn.close()
+            print("Successfully set 3 days Premium to User ID 1752951850!")
             
     except Exception as e:
         print("Failed manual premium upgrades:", e)
