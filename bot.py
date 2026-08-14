@@ -2653,6 +2653,44 @@ async def quota_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         parse_mode="Markdown"
     )
 
+async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin-only command to show database stats."""
+    user_id = update.effective_user.id
+    if user_id != 1043240083:
+        return
+
+    from datetime import datetime, timezone, timedelta
+    current_date = datetime.now(timezone(timedelta(hours=7))).strftime("%Y-%m-%d")
+
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        
+        # Total registered users
+        cursor.execute("SELECT COUNT(*) FROM users")
+        total_users = cursor.fetchone()[0]
+        
+        # Premium users
+        cursor.execute("SELECT COUNT(*) FROM users WHERE is_premium = 1")
+        premium_users = cursor.fetchone()[0]
+        
+        # Active users today
+        cursor.execute("SELECT COUNT(*) FROM users WHERE last_use_date = ? OR usage_count > 0", (current_date,))
+        active_today = cursor.fetchone()[0]
+        
+        conn.close()
+        
+        await update.message.reply_text(
+            f"📊 **របាយការណ៍ស្ថិតិប្រើប្រាស់ Bot ៖**\n\n"
+            f"👥 គណនីចុះឈ្មោះសរុប ៖ `{total_users} នាក់`\n"
+            f"👑 គណនី Premium ៖ `{premium_users} នាក់`\n"
+            f"⚡ សកម្មក្នុងថ្ងៃនេះ ៖ `{active_today} នាក់`\n"
+            f"📅 ថ្ងៃនេះ ៖ `{current_date}`",
+            parse_mode="Markdown"
+        )
+    except Exception as e:
+        await update.message.reply_text(f"⚠️ កំហុសក្នុងការទាញស្ថិតិ ៖ {e}")
+
 def main():
     global global_application
     if not BOT_TOKEN or BOT_TOKEN == "YOUR_TELEGRAM_BOT_TOKEN_HERE":
@@ -2877,6 +2915,7 @@ def main():
     application.add_handler(CommandHandler("setkey", set_key_command))
     application.add_handler(CommandHandler("delkey", del_key_command))
     application.add_handler(CommandHandler("quota", quota_command))
+    application.add_handler(CommandHandler("stats", stats_command))
     application.add_handler(CallbackQueryHandler(voice_selection_callback))
     application.add_handler(MessageHandler(filters.ALL, handle_message))
     
