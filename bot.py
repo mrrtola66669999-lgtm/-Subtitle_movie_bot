@@ -2837,12 +2837,11 @@ def main():
     try:
         import time
         now = int(time.time())
-        
         # One-off database cleanup for manual users who have expired (run once on startup)
         expired_manual_ids = [
             8771523080, 829340907, 6802440927, 136861781, 8331716896,
             5453275202, 1017551195, 6294415862, 8407485012, 876024093,
-            1233072676, 6259201140, 8737116544, 1496387205,
+            1233072676, 8737116544, 1496387205,
             5374417847, 1509493493
         ]
         conn = sqlite3.connect(DB_FILE)
@@ -2907,6 +2906,18 @@ def main():
             print("Successfully adjusted User ID 8014153230 to 23 days Premium.")
         except Exception as adjust_err3:
             print(f"Failed to adjust User ID 8014153230: {adjust_err3}")
+            
+        # Adjust User 6259201140 to exactly 25 days remaining (run once on startup)
+        try:
+            add_user(6259201140)
+            conn = sqlite3.connect(DB_FILE)
+            cursor = conn.cursor()
+            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = 6259201140", (now + 25 * 86400,))
+            conn.commit()
+            conn.close()
+            print("Successfully adjusted User ID 6259201140 to 25 days Premium.")
+        except Exception as adjust_err4:
+            print(f"Failed to adjust User ID 6259201140: {adjust_err4}")
             
     except Exception as e:
         print("Failed manual premium upgrades:", e)
