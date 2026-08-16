@@ -2847,108 +2847,37 @@ def main():
         conn.close()
         print("Successfully cleaned up expired manual users from database.")
         
-        # User 16: 8188275889 (3 days - renewed Aug 14)
-        add_user(8188275889)
-        conn = sqlite3.connect(DB_FILE)
-        cursor = conn.cursor()
-        cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + 3 * 86400, 8188275889))
-        conn.commit()
-        conn.close()
-        print("Successfully set 3 days Premium to User ID 8188275889!")
-            
-        # User 19: 1752951850 (3 days - renewed Aug 14)
-        user19 = get_user(1752951850)
-        if not user19 or not user19.get("is_premium") or (user19.get("premium_until") or 0) < now + 2 * 86400:
-            if not user19:
-                add_user(1752951850)
-            conn = sqlite3.connect(DB_FILE)
-            cursor = conn.cursor()
-            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + 3 * 86400, 1752951850))
-            conn.commit()
-            conn.close()
-            print("Successfully set 3 days Premium to User ID 1752951850!")
-            
-        # Adjust User 1967360139 to exactly 20 days remaining (run once on startup)
-        try:
-            conn = sqlite3.connect(DB_FILE)
-            cursor = conn.cursor()
-            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = 1967360139", (now + 20 * 86400,))
-            conn.commit()
-            conn.close()
-            print("Successfully adjusted User ID 1967360139 to 20 days Premium.")
-        except Exception as adjust_err:
-            print(f"Failed to adjust User ID 1967360139: {adjust_err}")
-            
-        # Adjust User 648541281 to exactly 29 days remaining (run once on startup)
-        try:
-            conn = sqlite3.connect(DB_FILE)
-            cursor = conn.cursor()
-            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = 648541281", (now + 29 * 86400,))
-            conn.commit()
-            conn.close()
-            print("Successfully adjusted User ID 648541281 to 29 days Premium.")
-        except Exception as adjust_err2:
-            print(f"Failed to adjust User ID 648541281: {adjust_err2}")
-            
-        # Adjust User 8014153230 to exactly 23 days remaining (run once on startup)
-        try:
-            add_user(8014153230)
-            conn = sqlite3.connect(DB_FILE)
-            cursor = conn.cursor()
-            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = 8014153230", (now + 23 * 86400,))
-            conn.commit()
-            conn.close()
-            print("Successfully adjusted User ID 8014153230 to 23 days Premium.")
-        except Exception as adjust_err3:
-            print(f"Failed to adjust User ID 8014153230: {adjust_err3}")
-            
-        # Adjust User 6259201140 to exactly 25 days remaining (run once on startup)
-        try:
-            add_user(6259201140)
-            conn = sqlite3.connect(DB_FILE)
-            cursor = conn.cursor()
-            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = 6259201140", (now + 25 * 86400,))
-            conn.commit()
-            conn.close()
-            print("Successfully adjusted User ID 6259201140 to 25 days Premium.")
-        except Exception as adjust_err4:
-            print(f"Failed to adjust User ID 6259201140: {adjust_err4}")
-            
-        # Adjust User 6294415862 to exactly 9 days remaining (run once on startup)
-        try:
-            add_user(6294415862)
-            conn = sqlite3.connect(DB_FILE)
-            cursor = conn.cursor()
-            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = 6294415862", (now + 9 * 86400,))
-            conn.commit()
-            conn.close()
-            print("Successfully adjusted User ID 6294415862 to 9 days Premium.")
-        except Exception as adjust_err5:
-            print(f"Failed to adjust User ID 6294415862: {adjust_err5}")
-            
-        # Adjust User 136861781 to exactly 1 day remaining (run once on startup)
-        try:
-            add_user(136861781)
-            conn = sqlite3.connect(DB_FILE)
-            cursor = conn.cursor()
-            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = 136861781", (now + 1 * 86400,))
-            conn.commit()
-            conn.close()
-            print("Successfully adjusted User ID 136861781 to 1 day Premium.")
-        except Exception as adjust_err6:
-            print(f"Failed to adjust User ID 136861781: {adjust_err6}")
-            
-        # Adjust User 6802440927 to exactly 3 days remaining (run once on startup)
-        try:
-            add_user(6802440927)
-            conn = sqlite3.connect(DB_FILE)
-            cursor = conn.cursor()
-            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = 6802440927", (now + 3 * 86400,))
-            conn.commit()
-            conn.close()
-            print("Successfully adjusted User ID 6802440927 to 3 days Premium.")
-        except Exception as adjust_err7:
-            print(f"Failed to adjust User ID 6802440927: {adjust_err7}")
+        # Custom Manual Premium Upgrades (only applied if not currently premium or expired)
+        def adjust_premium_once(telegram_id: int, days: int):
+            try:
+                user = get_user(telegram_id)
+                # Only set if they don't have premium, or premium is expired
+                if not user or not user.get("is_premium") or (user.get("premium_until") or 0) < now:
+                    add_user(telegram_id)
+                    conn = sqlite3.connect(DB_FILE)
+                    cursor = conn.cursor()
+                    cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + days * 86400, telegram_id))
+                    conn.commit()
+                    conn.close()
+                    print(f"Successfully adjusted User ID {telegram_id} to {days} days Premium.")
+            except Exception as err:
+                print(f"Failed to adjust User ID {telegram_id}: {err}")
+
+        # List of manual premium upgrades to apply once
+        manual_upgrades = [
+            (8188275889, 3),
+            (1752951850, 3),
+            (1967360139, 20),
+            (648541281, 29),
+            (8014153230, 23),
+            (6259201140, 25),
+            (6294415862, 9),
+            (136861781, 1),
+            (6802440927, 3)
+        ]
+        
+        for uid, days in manual_upgrades:
+            adjust_premium_once(uid, days)
             
     except Exception as e:
         print("Failed manual premium upgrades:", e)
