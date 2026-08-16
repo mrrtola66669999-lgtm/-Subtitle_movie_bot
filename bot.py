@@ -2838,12 +2838,7 @@ def main():
         import time
         now = int(time.time())
         # One-off database cleanup for manual users who have expired (run once on startup)
-        expired_manual_ids = [
-            8771523080, 829340907, 6802440927, 136861781, 8331716896,
-            5453275202, 1017551195, 8407485012, 876024093,
-            1233072676, 8737116544, 1496387205,
-            5374417847, 1509493493
-        ]
+        expired_manual_ids = []
         conn = sqlite3.connect(DB_FILE)
         cursor = conn.cursor()
         for uid in expired_manual_ids:
