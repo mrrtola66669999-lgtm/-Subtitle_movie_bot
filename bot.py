@@ -1905,6 +1905,11 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 if k_clean and k_clean != admin_primary:
                     backup_pool.append(k_clean)
                     
+        # Select at most 2 random backup keys from the pool to load-balance traffic
+        # and prevent extremely long wait times at 99% if all keys are rate-limited or congested.
+        import random
+        selected_backups = random.sample(backup_pool, min(2, len(backup_pool))) if backup_pool else []
+
         # Build the prioritized list of keys to try:
         # If under 10 uses -> Try admin's primary key first!
         # Otherwise -> Try custom key first, fallback to backup pool.
@@ -1914,12 +1919,12 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 keys_to_try.append((admin_primary.strip(), True))
             if custom_key and custom_key.strip():
                 keys_to_try.append((custom_key.strip(), False))
-            for k in backup_pool:
+            for k in selected_backups:
                 keys_to_try.append((k, False))
         else:
             if custom_key and custom_key.strip():
                 keys_to_try.append((custom_key.strip(), False))
-            for k in backup_pool:
+            for k in selected_backups:
                 keys_to_try.append((k, False))
             
         if not keys_to_try:
