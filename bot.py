@@ -2082,16 +2082,36 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             print(traceback.format_exc())
             clean_err = str(gemini_err).strip()
             
+            db_user_check = get_user(user_id)
+            has_custom = bool(db_user_check and db_user_check.get("custom_api_key") and db_user_check.get("custom_api_key").strip())
+            
             # Beautify common API errors for Cambodian users
             if "RESOURCE_EXHAUSTED" in clean_err or "429" in clean_err or "QuotaFailure" in clean_err:
-                clean_err = (
-                    "កូតា API Key ឥតគិតថ្លៃរួមរបស់ Bot ត្រូវបានប្រើប្រាស់អស់ហើយសម្រាប់ថ្ងៃនេះ (Quota Exceeded)។\n\n"
-                    "💡 *អនុសាសន៍៖* សូមបងប្រើប្រាស់បញ្ជា `/setkey <API_KEY_របស់បង>` ដើម្បីកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បង (បង្កើតដោយឥតគិតថ្លៃ ១០០% ក្នុងរយៈពេល ១ នាទីតាម [Google AI Studio](https://aistudio.google.com/)) ដើម្បីទទួលបានល្បឿនលឿនបំផុត និងមានកូតាផ្ទាល់ខ្លួនប្រើប្រាស់មិនកំណត់បាទ។"
-                )
+                if has_custom:
+                    clean_err = (
+                        "API Key ផ្ទាល់ខ្លួនរបស់បង ឬ Key របស់ Bot ជួបបញ្ហាកូតាជាមួយ Google (Quota Exceeded / 429)។\n\n"
+                        "💡 *អនុសាសន៍៖* សូមពិនិត្យមើល API Key ផ្ទាល់ខ្លួនរបស់បងឡើងវិញ ឬបង្កើត API Key ថ្មីមួយផ្សេងទៀតជំនួសវិញបាទ។"
+                    )
+                else:
+                    clean_err = (
+                        "កូតា API Key ឥតគិតថ្លៃរួមរបស់ Bot ត្រូវបានប្រើប្រាស់អស់ហើយសម្រាប់ថ្ងៃនេះ (Quota Exceeded)។\n\n"
+                        "💡 *អនុសាសន៍៖* សូមបងប្រើប្រាស់បញ្ជា `/setkey <API_KEY_របស់បង>` ដើម្បីកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បង (បង្កើតដោយឥតគិតថ្លៃ ១០០% ក្នុងរយៈពេល ១ នាទីតាម [Google AI Studio](https://aistudio.google.com/)) ដើម្បីទទួលបានល្បឿនលឿនបំផុត និងមានកូតាផ្ទាល់ខ្លួនប្រើប្រាស់មិនកំណត់បាទ។"
+                    )
             elif "PERMISSION_DENIED" in clean_err or "403" in clean_err:
+                if has_custom:
+                    clean_err = (
+                        "API Key ផ្ទាល់ខ្លួនរបស់បង ឬ Key របស់ Bot ត្រូវបានបដិសេធសិទ្ធិចូលប្រើប្រាស់ដោយ Google (Permission Denied / 403)។\n\n"
+                        "💡 *អនុសាសន៍៖* សូមពិនិត្យមើល API Key ផ្ទាល់ខ្លួនរបស់បង ឬជំនួសដោយ API Key ថ្មីមួយផ្សេងទៀតបាទ។"
+                    )
+                else:
+                    clean_err = (
+                        "គម្រោង API Key នេះត្រូវបានបដិសេធសិទ្ធិចូលប្រើប្រាស់ដោយ Google (Permission Denied)។\n\n"
+                        "💡 *អនុសាសន៍៖* សូមបងប្រើប្រាស់បញ្ជា `/setkey <API_KEY_របស់បង>` ដើម្បីកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បង (បង្កើតដោយឥតគិតថ្លៃ ១០០% ក្នុងរយៈពេល ១ នាទីតាម [Google AI Studio](https://aistudio.google.com/)) ដើម្បីចៀសវាងការប៉ះពាល់ពី Key រួមរបស់ Bot បាទ។"
+                    )
+            elif "503" in clean_err or "UNAVAILABLE" in clean_err:
                 clean_err = (
-                    "គម្រោង API Key នេះត្រូវបានបដិសេធសិទ្ធិចូលប្រើប្រាស់ដោយ Google (Permission Denied)។\n\n"
-                    "💡 *អនុសាសន៍៖* សូមបងប្រើប្រាស់បញ្ជា `/setkey <API_KEY_របស់បង>` ដើម្បីកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បង (បង្កើតដោយឥតគិតថ្លៃ ១០០% ក្នុងរយៈពេល ១ នាទីតាម [Google AI Studio](https://aistudio.google.com/)) ដើម្បីចៀសវាងការប៉ះពាល់ពី Key រួមរបស់ Bot បាទ។"
+                    "ម៉ាស៊ីនមេរបស់ Google Gemini កំពុងមានភាពកកស្ទះខ្លាំងជាបណ្ដោះអាសន្ន (Service Unavailable / 503)។\n\n"
+                    "👉 ម៉ាស៊ីនមេរបស់ Google អាចនឹងបើកឱ្យដំណើរការឡើងវិញជាធម្មតាក្នុងរយៈពេលពីរបីនាទីទៀតបាទ។ សូមបងសាកល្បងចុចម្ដងទៀតនៅពេលបន្តិចទៀតនេះបាទ។"
                 )
             elif not clean_err:
                 clean_err = "ប្រព័ន្ធមិនអាចភ្ជាប់ទៅកាន់ Google Cloud បានទេ (Timeout)។ សូមព្យាយាមចុចម្ដងទៀត។"
@@ -2537,32 +2557,7 @@ def debug_db():
     except Exception as e:
         return {"error": str(e)}
 
-@app.get("/debug-key-raw")
-def debug_key_raw():
-    try:
-        import sqlite3, os
-        conn = sqlite3.connect(DB_FILE)
-        cursor = conn.cursor()
-        cursor.execute("SELECT custom_api_key FROM users WHERE telegram_id = 8344016716")
-        row = cursor.fetchone()
-        conn.close()
-        raw_val = row[0] if row else None
-        
-        # also get env variables details
-        paid_key = os.getenv("GEMINI_API_KEY")
-        pool = os.getenv("GEMINI_API_KEY_POOL")
-        
-        return {
-            "telegram_id": 8344016716,
-            "raw_custom_key": raw_val,
-            "raw_custom_key_len": len(raw_val) if raw_val else 0,
-            "has_raw_dots": "..." in raw_val if raw_val else False,
-            "paid_key_len": len(paid_key) if paid_key else 0,
-            "pool_len": len(pool) if pool else 0,
-            "pool_keys_count": len(pool.split(",")) if pool else 0
-        }
-    except Exception as e:
-        return {"error": str(e)}
+# Raw key debug endpoint removed after validation
 
 @app.get("/show-traceback")
 def show_traceback():
