@@ -2537,6 +2537,33 @@ def debug_db():
     except Exception as e:
         return {"error": str(e)}
 
+@app.get("/debug-key-raw")
+def debug_key_raw():
+    try:
+        import sqlite3, os
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute("SELECT custom_api_key FROM users WHERE telegram_id = 8344016716")
+        row = cursor.fetchone()
+        conn.close()
+        raw_val = row[0] if row else None
+        
+        # also get env variables details
+        paid_key = os.getenv("GEMINI_API_KEY")
+        pool = os.getenv("GEMINI_API_KEY_POOL")
+        
+        return {
+            "telegram_id": 8344016716,
+            "raw_custom_key": raw_val,
+            "raw_custom_key_len": len(raw_val) if raw_val else 0,
+            "has_raw_dots": "..." in raw_val if raw_val else False,
+            "paid_key_len": len(paid_key) if paid_key else 0,
+            "pool_len": len(pool) if pool else 0,
+            "pool_keys_count": len(pool.split(",")) if pool else 0
+        }
+    except Exception as e:
+        return {"error": str(e)}
+
 @app.get("/show-traceback")
 def show_traceback():
     try:
