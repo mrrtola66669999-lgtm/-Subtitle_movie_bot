@@ -1215,9 +1215,13 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
     }
     metadata = {"file": {"display_name": "audio_dialogue"}}
     
+    # Configure precise connection and read timeouts to prevent hanging indefinitely
+    timeout_start = aiohttp.ClientTimeout(total=30)
+    timeout_upload = aiohttp.ClientTimeout(total=90)
+    
     async with aiohttp.ClientSession() as session:
         print(f"Starting REST upload for {mp3_path}...")
-        async with session.post(start_url, headers=start_headers, json=metadata) as resp:
+        async with session.post(start_url, headers=start_headers, json=metadata, timeout=timeout_start) as resp:
             if resp.status != 200:
                 err_text = await resp.text()
                 raise Exception(f"Failed to start upload (Status {resp.status}): {err_text}")
@@ -1233,7 +1237,7 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
             "X-Goog-Upload-Command": "upload, finalize"
         }
         print("Uploading bytes via REST...")
-        async with session.post(upload_url, headers=upload_headers, data=file_bytes) as resp:
+        async with session.post(upload_url, headers=upload_headers, data=file_bytes, timeout=timeout_upload) as resp:
             if resp.status not in (200, 201):
                 err_text = await resp.text()
                 raise Exception(f"Failed to upload bytes (Status {resp.status}): {err_text}")
@@ -1245,8 +1249,9 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
             # 3. Poll File State until ACTIVE
             get_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={clean_key}"
             print("Waiting for audio processing to become ACTIVE...")
+            timeout_poll = aiohttp.ClientTimeout(total=20)
             for attempt in range(45):
-                async with session.get(get_url) as resp:
+                async with session.get(get_url, timeout=timeout_poll) as resp:
                     if resp.status == 200:
                         status_json = json.loads(await resp.text())
                         state = status_json.get("state")
@@ -1301,11 +1306,13 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
             headers = {"Content-Type": "application/json"}
             print("Requesting transcription & translation via REST...")
             
+            timeout_gen = aiohttp.ClientTimeout(total=90)
+            
             # Retry loop for 503 temporary demand spikes
             gen_text = ""
             success = False
             for attempt in range(4):
-                async with session.post(generate_url, headers=headers, json=payload) as resp:
+                async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
                     gen_text = await resp.text()
                     if resp.status == 200:
                         success = True
@@ -1319,7 +1326,7 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
                 fallback_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={clean_key}"
                 print("Falling back to gemini-flash-latest...")
                 for attempt in range(3):
-                    async with session.post(fallback_url, headers=headers, json=payload) as resp:
+                    async with session.post(fallback_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
                         gen_text = await resp.text()
                         if resp.status == 200:
                             success = True
@@ -1349,7 +1356,7 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
             delete_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={clean_key}"
             try:
                 print("Cleaning up file from Gemini API storage via REST...")
-                async with session.delete(delete_url) as resp:
+                async with session.delete(delete_url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                     pass
             except Exception as e:
                 print(f"Failed to delete file from Gemini storage: {e}")
