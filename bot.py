@@ -1195,7 +1195,7 @@ def download_kuaishou_video(url, output_path):
         print(f"yt-dlp download failed: {safe_msg}")
         return False
 
-async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
+async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = False) -> str:
     """Uploads the MP3 to Google Gemini API using direct REST API to bypass Discovery Service incompatibilities."""
     import aiohttp
     import json
@@ -1308,32 +1308,37 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str) -> str:
             
             timeout_gen = aiohttp.ClientTimeout(total=90)
             
+            # Configure retry parameters based on whether this is the admin paid key
+            max_attempts = 2 if is_admin else 1
+            sleep_time = 1.5 if is_admin else 0
+            
             # Retry loop for 503 temporary demand spikes
             gen_text = ""
             success = False
-            for attempt in range(4):
+            for attempt in range(max_attempts):
                 async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
                     gen_text = await resp.text()
                     if resp.status == 200:
                         success = True
                         break
-                    elif resp.status == 503 and attempt < 3:
-                        print(f"Gemini 1.5 returned 503 (High Demand). Retrying in 3 seconds... (Attempt {attempt+1}/4)")
-                        await asyncio.sleep(3)
+                    elif resp.status == 503 and attempt < (max_attempts - 1):
+                        print(f"Gemini 1.5 returned 503 (High Demand). Retrying in {sleep_time} seconds... (Attempt {attempt+1}/{max_attempts})")
+                        await asyncio.sleep(sleep_time)
             
             # Fallback to gemini-flash-latest if gemini-1.5-flash keeps failing with 503
             if not success:
                 fallback_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={clean_key}"
                 print("Falling back to gemini-flash-latest...")
-                for attempt in range(3):
+                fallback_attempts = 2 if is_admin else 1
+                for attempt in range(fallback_attempts):
                     async with session.post(fallback_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
                         gen_text = await resp.text()
                         if resp.status == 200:
                             success = True
                             break
-                        elif resp.status == 503 and attempt < 2:
-                            print(f"Gemini latest returned 503. Retrying in 3 seconds... (Attempt {attempt+1}/3)")
-                            await asyncio.sleep(3)
+                        elif resp.status == 503 and attempt < (fallback_attempts - 1):
+                            print(f"Gemini latest returned 503. Retrying in {sleep_time} seconds... (Attempt {attempt+1}/{fallback_attempts})")
+                            await asyncio.sleep(sleep_time)
                             
             if not success:
                 raise Exception(f"Content generation failed after retries: {gen_text}")
@@ -1371,7 +1376,7 @@ async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list
         try:
             key_end = api_key[-6:] if len(api_key) > 6 else ""
             print(f"Attempting Gemini transcription using API key ending in ...{key_end}, is_admin={is_admin}")
-            srt_text = await transcribe_audio_to_srt(mp3_path, api_key)
+            srt_text = await transcribe_audio_to_srt(mp3_path, api_key, is_admin)
             if srt_text and len(srt_text.strip()) > 0:
                 print(f"Gemini transcription successful using API key ending in ...{key_end}")
                 return srt_text, api_key, is_admin
