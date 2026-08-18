@@ -2116,7 +2116,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             elif "503" in clean_err or "UNAVAILABLE" in clean_err:
                 clean_err = (
                     "ម៉ាស៊ីនមេរបស់ Google Gemini កំពុងមានភាពកកស្ទះខ្លាំងជាបណ្ដោះអាសន្ន (Service Unavailable / 503)។\n\n"
-                    "👉 ម៉ាស៊ីនមេរបស់ Google អាចនឹងបើកឱ្យដំណើរការឡើងវិញជាធម្មតាក្នុងរយៈពេលពីរបីនាទីទៀតបាទ។ សូមបងសាកល្បងចុចម្ដងទៀតនៅពេលបន្តិចទៀតនេះបាទ។"
+                    "👉 ម៉ាស៊ីនមេរបស់ Google អាចនឹងបើកឱ្យដំណើរការឡើងវិញជាធម្មតាក្នុងរយៈពេលពីរបីនាទីទៀតបាទ។\n"
+                    "សូមបងសាកល្បងចុចម្ដងទៀតនៅពេលបន្តិចទៀតនេះបាទ។\n\n"
+                    "*(បញ្ជាក់៖ ហើយនេះជាបញ្ហារបស់ Google មិនមែនបញ្ហា Bot ឡើយបាទ)*"
                 )
             elif not clean_err:
                 clean_err = "ប្រព័ន្ធមិនអាចភ្ជាប់ទៅកាន់ Google Cloud បានទេ (Timeout)។ សូមព្យាយាមចុចម្ដងទៀត។"
