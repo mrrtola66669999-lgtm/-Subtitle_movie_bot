@@ -1265,8 +1265,8 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
                 await asyncio.sleep(2)
                 
             # 4. Generate Content (transcribe and translate to Khmer SRT)
-            # Use gemini-1.5-flash for maximum reliability and speed
-            generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={clean_key}"
+            # Use gemini-2.5-flash for maximum reliability and speed
+            generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={clean_key}"
             prompt = (
                 "You are an expert audio subtitler, translator, and voice gender classifier.\n"
                 "Please listen to the attached audio file (which contains Chinese dialogue).\n"
@@ -1322,10 +1322,10 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
                         success = True
                         break
                     elif resp.status == 503 and attempt < (max_attempts - 1):
-                        print(f"Gemini 1.5 returned 503 (High Demand). Retrying in {sleep_time} seconds... (Attempt {attempt+1}/{max_attempts})")
+                        print(f"Gemini 2.5 returned 503 (High Demand). Retrying in {sleep_time} seconds... (Attempt {attempt+1}/{max_attempts})")
                         await asyncio.sleep(sleep_time)
             
-            # Fallback to gemini-flash-latest if gemini-1.5-flash keeps failing with 503
+            # Fallback to gemini-flash-latest if gemini-2.5-flash keeps failing with 503
             if not success:
                 fallback_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={clean_key}"
                 print("Falling back to gemini-flash-latest...")
