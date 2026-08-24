@@ -1393,6 +1393,105 @@ async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list
     else:
         raise Exception("No Gemini API keys available for transcription.")
 
+async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = False) -> str:
+    """Translates SRT content into natural Khmer using gemini-2.5-flash."""
+    import aiohttp
+    import json
+    import asyncio
+    
+    clean_key = api_key.strip().strip('"').strip("' ")
+    
+    generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={clean_key}"
+    
+    prompt = (
+        "You are an expert subtitle translator.\n"
+        "Please translate the following SubRip (.srt) subtitle content into natural Khmer.\n"
+        "CRITICAL INSTRUCTIONS:\n"
+        "1. You MUST preserve the exact numbering and timecodes of all subtitle blocks. Do NOT modify any timecodes (e.g. 00:00:01,230 --> 00:00:03,500).\n"
+        "2. If a subtitle block has a speaker gender tag at the beginning of the text, such as '(ប្រុស)', '(ស្រី)', '[ប្រុស]', '[ស្រី]', '[Male]', '[Female]', you MUST preserve it exactly (translate any English tags to Khmer counterparts like '(ប្រុស)' or '(ស្រី)') and prepend it to the translated text.\n"
+        "3. Do NOT translate or modify the timecodes or the block numbers. Only translate the text dialogue itself.\n"
+        "4. Return ONLY the translated SubRip (.srt) content. Do NOT include any introductory or concluding comments, no markdown formatting (like ```srt), just raw SRT text.\n\n"
+        f"Here is the SRT content to translate:\n\n{srt_text}"
+    )
+    
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt}
+                ]
+            }
+        ]
+    }
+    
+    headers = {"Content-Type": "application/json"}
+    timeout_gen = aiohttp.ClientTimeout(total=90)
+    
+    max_attempts = 2 if is_admin else 1
+    sleep_time = 1.5 if is_admin else 0
+    
+    gen_text = ""
+    success = False
+    
+    async with aiohttp.ClientSession() as session:
+        for attempt in range(max_attempts):
+            async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
+                gen_text = await resp.text()
+                if resp.status == 200:
+                    success = True
+                    break
+                elif resp.status == 503 and attempt < (max_attempts - 1):
+                    await asyncio.sleep(sleep_time)
+        
+        if not success:
+            fallback_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={clean_key}"
+            fallback_attempts = 2 if is_admin else 1
+            for attempt in range(fallback_attempts):
+                async with session.post(fallback_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
+                    gen_text = await resp.text()
+                    if resp.status == 200:
+                        success = True
+                        break
+                    elif resp.status == 503 and attempt < (fallback_attempts - 1):
+                        await asyncio.sleep(sleep_time)
+                        
+    if not success:
+        raise Exception(f"Translation failed: {gen_text}")
+        
+    gen_json = json.loads(gen_text)
+    translated_text = gen_json["candidates"][0]["content"]["parts"][0]["text"]
+    
+    # Clean markdown formatting if any
+    if translated_text.strip().startswith("```"):
+        lines = translated_text.strip().split("\n")
+        if lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines[-1].startswith("```"):
+            lines = lines[:-1]
+        translated_text = "\n".join(lines)
+        
+    return translated_text
+
+async def translate_srt_with_fallback(srt_text: str, keys_to_try: list) -> tuple:
+    last_error = None
+    for api_key, is_admin in keys_to_try:
+        try:
+            key_end = api_key[-6:] if len(api_key) > 6 else ""
+            print(f"Attempting Gemini translation using API key ending in ...{key_end}, is_admin={is_admin}")
+            translated_text = await translate_srt_to_khmer(srt_text, api_key, is_admin)
+            if translated_text and len(translated_text.strip()) > 0:
+                print(f"Gemini translation successful using API key ending in ...{key_end}")
+                return translated_text, api_key, is_admin
+        except Exception as e:
+            last_error = e
+            key_end = api_key[-6:] if len(api_key) > 6 else ""
+            print(f"Gemini translation failed with key ending in ...{key_end}: {e}")
+            continue
+    if last_error:
+        raise last_error
+    else:
+        raise Exception("No Gemini API keys available for translation.")
+
 async def extract_and_send_original_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id, video_path, send_prompt_button=True):
     """Extracts original audio track from video as MP3, sends it to the user, and optionally shows the Auto-SRT button."""
     status_msg = await update.message.reply_text("🎵 កំពុងទាញយកសំឡេង BGM ដើមចេញពីវីដេអូ ដើម្បីផ្ញើជូនបង...")
@@ -1617,7 +1716,19 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await status_msg.delete()
                 
                 if not user_data[user_id]["video"]:
-                    await update.message.reply_text("✅ ទទួលបាន File SRT រួចរាល់! សូមផ្ញើ File វីដេអូ (.mp4) មកបន្តទៀត។")
+                    keyboard = [
+                        [
+                            InlineKeyboardButton("🌐 បកប្រែឯកសារ SRT នេះ (Translate SRT)", callback_data="srt_action:translate"),
+                            InlineKeyboardButton("🎙️ ប្រើសម្រាប់បញ្ចូលសំឡេងវីដេអូ (Video Dub)", callback_data="srt_action:dub")
+                        ]
+                    ]
+                    reply_markup = InlineKeyboardMarkup(keyboard)
+                    await update.message.reply_text(
+                        "📥 **ទទួលបាន File Subtitle SRT រួចរាល់ហើយ!**\n\n"
+                        "សូមជ្រើសរើសជម្រើសដែលបងចង់ធ្វើខាងក្រោម ៖",
+                        reply_markup=reply_markup,
+                        parse_mode="Markdown"
+                    )
                     return
             except Exception as e:
                 if os.path.exists(srt_path):
@@ -1781,6 +1892,164 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
     user_id = query.from_user.id
     data = query.data
     
+    if data == "srt_action:dub":
+        if user_id not in user_data or not user_data[user_id].get("srt_text"):
+            await query.message.reply_text("❌ មិនអាចស្វែងរកទិន្នន័យ Subtitle ឡើយបាទ។ សូមផ្ញើឯកសារ SRT សារជាថ្មី។")
+            return
+        await query.message.edit_text(
+            "🎙️ **បានកំណត់យក Subtitle SRT រួចរាល់សម្រាប់បញ្ចូលសំឡេង!**\n\n"
+            "👉 សូមបងផ្ញើឯកសារវីដេអូ (.mp4) មកបន្តទៀតបាទ។",
+            parse_mode="Markdown"
+        )
+        return
+
+    if data == "srt_action:translate":
+        if user_id not in user_data or not user_data[user_id].get("srt_text"):
+            await query.message.reply_text("❌ មិនអាចស្វែងរកទិន្នន័យ Subtitle ឡើយបាទ។ សូមផ្ញើឯកសារ SRT សារជាថ្មី។")
+            return
+            
+        original_srt = user_data[user_id]["srt_text"]
+        await query.message.edit_text(
+            "⏳ **កំពុងបកប្រែ Subtitle SRT ទៅជាភាសាខ្មែរ...**\n"
+            "ប្រព័ន្ធ AI Google Gemini (gemini-2.5-flash) កំពុងដំណើរការបកប្រែ រក្សា Timecodes និង Speaker Tags រួចរាល់បាទ។\n\n"
+            "*(សូមរង់ចាំពីរបីវិនាទី បន្ទាប់មក Bot នឹងផ្ញើ File SRT ដែលបកប្រែរួចជូនបង)*",
+            parse_mode="Markdown"
+        )
+        
+        # Load API keys
+        add_user(user_id)
+        db_user = get_user(user_id)
+        usage_count = db_user.get("usage_count", 0) or 0
+        
+        # Check if new day reset is needed for quota
+        from datetime import timezone, timedelta
+        current_date = datetime.now(timezone(timedelta(hours=7))).strftime("%Y-%m-%d")
+        if db_user.get("last_use_date") != current_date:
+            usage_count = 0
+            update_user_quota(user_id, 0, current_date)
+            
+        custom_key = db_user.get("custom_api_key")
+        
+        # Enforce quota check
+        if usage_count >= 10 and not (custom_key and custom_key.strip()):
+            await query.message.reply_text(
+                "⚠️ **បងបានប្រើប្រាស់អស់កូតា ១០ ដងសម្រាប់ថ្ងៃនេះហើយ!**\n\n"
+                "👉 សូមបងកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈបញ្ជា៖ `/setkey <API_KEY_របស់បង>` ដើម្បីបន្តប្រើប្រាស់បន្ថែមភ្លាមៗ។",
+                parse_mode="Markdown"
+            )
+            return
+            
+        admin_primary = os.getenv("GEMINI_API_KEY")
+        backup_pool = []
+        admin_pool_str = os.getenv("GEMINI_API_KEY_POOL")
+        if admin_pool_str:
+            for k in admin_pool_str.split(","):
+                k_clean = k.strip()
+                if k_clean and k_clean != admin_primary:
+                    backup_pool.append(k_clean)
+                    
+        import random
+        selected_backups = random.sample(backup_pool, min(2, len(backup_pool))) if backup_pool else []
+        
+        keys_to_try = []
+        if usage_count < 10:
+            if admin_primary and admin_primary.strip():
+                keys_to_try.append((admin_primary.strip(), True))
+            if custom_key and custom_key.strip():
+                keys_to_try.append((custom_key.strip(), False))
+            for k in selected_backups:
+                keys_to_try.append((k, False))
+        else:
+            if custom_key and custom_key.strip():
+                keys_to_try.append((custom_key.strip(), False))
+            for k in selected_backups:
+                keys_to_try.append((k, False))
+                
+        if not keys_to_try:
+            await query.message.reply_text("❌ មិនមាន API Key សម្រាប់ដំណើរការបកប្រែឡើយបាទ។")
+            return
+            
+        try:
+            # Perform translation
+            translated_srt, used_key, is_admin_used = await translate_srt_with_fallback(original_srt, keys_to_try)
+            
+            # Increment quota if paid key was used successfully
+            if is_admin_used:
+                new_count = usage_count + 1
+                update_user_quota(user_id, new_count, current_date)
+                print(f"Incremented paid API usage count for User {user_id} to {new_count}")
+                
+            # Write to temporary file and send to user
+            os.makedirs(DOWNLOAD_DIR, exist_ok=True)
+            out_file_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_translated.srt")
+            with open(out_file_path, 'w', encoding='utf-8') as f:
+                f.write(translated_srt)
+                
+            await context.bot.send_document(
+                chat_id=user_id,
+                document=open(out_file_path, 'rb'),
+                filename=f"translated_{user_id}.srt",
+                caption=(
+                    "🌐 **បកប្រែឯកសារ Subtitle SRT រួចរាល់ដោយជោគជ័យ!**\n\n"
+                    "👉 នេះជា File SRT ជាភាសាខ្មែរ ដែលរក្សាទុក Timecodes និង Speaker Tags រួចជាស្រេចបាទបង។"
+                ),
+                parse_mode="Markdown"
+            )
+            
+            # Cleanup
+            if os.path.exists(out_file_path):
+                os.remove(out_file_path)
+                
+            # Reassure user of cost context cleanup (REST requests are stateless)
+            print(f"Stateless translation session finalized. No context retained for User {user_id}.")
+            
+        except Exception as err:
+            import traceback
+            print("SRT Translation failed:")
+            print(traceback.format_exc())
+            clean_err = str(err).strip()
+            
+            has_custom = bool(custom_key and custom_key.strip())
+            
+            if "RESOURCE_EXHAUSTED" in clean_err or "429" in clean_err or "QuotaFailure" in clean_err:
+                if has_custom:
+                    clean_err = (
+                        "API Key ផ្ទាល់ខ្លួនរបស់បង ឬ Key របស់ Bot ជួបបញ្ហាកូតាជាមួយ Google (Quota Exceeded / 429)។\n\n"
+                        "💡 *អនុសាសន៍៖* សូមពិនិត្យមើល API Key ផ្ទាល់ខ្លួនរបស់បងឡើងវិញ ឬបង្កើត API Key ថ្មីមួយផ្សេងទៀតជំនួសវិញបាទ។"
+                    )
+                else:
+                    clean_err = (
+                        "កូតា API Key ឥតគិតថ្លៃរួមរបស់ Bot ត្រូវបានប្រើប្រាស់អស់ហើយសម្រាប់ថ្ងៃនេះ (Quota Exceeded)។\n\n"
+                        "💡 *អនុសាសន៍៖* សូមបងប្រើប្រាស់បញ្ជា `/setkey <API_KEY_របស់បង>` ដើម្បីកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បង (បង្កើតដោយឥតគិតថ្លៃ ១០០% ក្នុងរយៈពេល ១ នាទីតាម [Google AI Studio](https://aistudio.google.com/)) ដើម្បីទទួលបានល្បឿនលឿនបំផុត និងមានកូតាផ្ទាល់ខ្លួនប្រើប្រាស់មិនកំណត់បាទ។"
+                    )
+            elif "PERMISSION_DENIED" in clean_err or "403" in clean_err:
+                if has_custom:
+                    clean_err = (
+                        "API Key ផ្ទាល់ខ្លួនរបស់បង ឬ Key របស់ Bot ត្រូវបានបដិសេធសិទ្ធិចូលប្រើប្រាស់ដោយ Google (Permission Denied / 403)។\n\n"
+                        "💡 *អនុសាសន៍៖* សូមពិនិត្យមើល API Key ផ្ទាល់ខ្លួនរបស់បង ឬជំនួសដោយ API Key ថ្មីមួយផ្សេងទៀតបាទ។"
+                    )
+                else:
+                    clean_err = (
+                        "គម្រោង API Key នេះត្រូវបានបដិសេធសិទ្ធិចូលប្រើប្រាស់ដោយ Google (Permission Denied)។\n\n"
+                        "💡 *អនុសាសន៍៖* សូមបងប្រើប្រាស់បញ្ជា `/setkey <API_KEY_របស់បង>` ដើម្បីកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បង (បង្កើតដោយឥតគិតថ្លៃ ១០០% ក្នុងរយៈពេល ១ នាទីតាម [Google AI Studio](https://aistudio.google.com/)) ដើម្បីចៀសវាងការប៉ះពាល់ពី Key រួមរបស់ Bot បាទ។"
+                    )
+            elif "503" in clean_err or "UNAVAILABLE" in clean_err:
+                clean_err = (
+                    "ម៉ាស៊ីនមេរបស់ Google Gemini កំពុងមានភាពកកស្ទះខ្លាំងជាបណ្ដោះអាសន្ន (Service Unavailable / 503)។\n\n"
+                    "👉 ម៉ាស៊ីនមេរបស់ Google អាចនឹងបើកឱ្យដំណើរការឡើងវិញជាធម្មតាក្នុងរយៈពេលពីរបីនាទីទៀតបាទ។\n"
+                    "សូមបងសាកល្បងចុចម្ដងទៀតនៅពេលបន្តិចទៀតនេះបាទ។\n\n"
+                    "*(បញ្ជាក់៖ ហើយនេះជាបញ្ហារបស់ Google មិនមែនបញ្ហា Bot ឡើយបាទ)*"
+                )
+            elif not clean_err:
+                clean_err = "ប្រព័ន្ធមិនអាចភ្ជាប់ទៅកាន់ Google Cloud បានទេ (Timeout)។ សូមព្យាយាមចុចម្ដងទៀត។"
+                
+            await query.message.reply_text(
+                f"⚠️ **ការបកប្រែ SRT តាមរយៈ Gemini បរាជ័យ៖**\n\n"
+                f"{clean_err}",
+                parse_mode="Markdown"
+            )
+        return
+
     if data == "view_premium_list":
         if user_id != 1043240083:
             try:
