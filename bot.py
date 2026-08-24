@@ -1931,9 +1931,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         custom_key = db_user.get("custom_api_key")
         
         # Enforce quota check
-        if usage_count >= 10 and not (custom_key and custom_key.strip()):
+        if usage_count >= 8 and not (custom_key and custom_key.strip()):
             await query.message.reply_text(
-                "⚠️ **បងបានប្រើប្រាស់អស់កូតា ១០ ដងសម្រាប់ថ្ងៃនេះហើយ!**\n\n"
+                "⚠️ **បងបានប្រើប្រាស់អស់កូតា ៨ ដងសម្រាប់ថ្ងៃនេះហើយ!**\n\n"
                 "👉 សូមបងកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈបញ្ជា៖ `/setkey <API_KEY_របស់បង>` ដើម្បីបន្តប្រើប្រាស់បន្ថែមភ្លាមៗ។",
                 parse_mode="Markdown"
             )
@@ -1952,7 +1952,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         selected_backups = random.sample(backup_pool, min(2, len(backup_pool))) if backup_pool else []
         
         keys_to_try = []
-        if usage_count < 10:
+        if usage_count < 8:
             if admin_primary and admin_primary.strip():
                 keys_to_try.append((admin_primary.strip(), True))
             if custom_key and custom_key.strip():
@@ -2150,12 +2150,12 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             
         custom_key = db_user.get("custom_api_key")
         
-        # Enforce quota check (max 10 times per user per day including Admin)
-        if usage_count >= 10 and not (custom_key and custom_key.strip()):
+        # Enforce quota check (max 8 times per user per day including Admin)
+        if usage_count >= 8 and not (custom_key and custom_key.strip()):
             await query.message.reply_text(
-                "⚠️ **បងបានប្រើប្រាស់អស់កូតា ១០ ដងសម្រាប់ថ្ងៃនេះហើយ!**\n\n"
+                "⚠️ **បងបានប្រើប្រាស់អស់កូតា ៨ ដងសម្រាប់ថ្ងៃនេះហើយ!**\n\n"
                 "👉 បងអាចកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈបញ្ជា៖ `/setkey <API_KEY_របស់បង>` ដើម្បីបន្តប្រើប្រាស់បន្ថែមភ្លាមៗ។\n"
-                "*(ចំណាំ៖ កូតាឥតគិតថ្លៃ ១០ ដងរបស់បង នឹងបើកជូនឡើងវិញនៅថ្ងៃស្អែកបាទ)*\n\n"
+                "*(ចំណាំ៖ កូតាឥតគិតថ្លៃ ៨ ដងរបស់បង នឹងបើកជូនឡើងវិញនៅថ្ងៃស្អែកបាទ)*\n\n"
                 "💡 *បញ្ជាក់៖* បងអាចបង្កើត API Key ថ្មីមួយដោយ**ឥតគិតថ្លៃ ១០០%** ក្នុងរយៈពេលតែ ១ នាទីតាមរយៈគេហទំព័រ [Google AI Studio](https://aistudio.google.com/) បាទ។",
                 parse_mode="Markdown",
                 disable_web_page_preview=True
@@ -2180,10 +2180,10 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         selected_backups = random.sample(backup_pool, min(2, len(backup_pool))) if backup_pool else []
 
         # Build the prioritized list of keys to try:
-        # If under 10 uses -> Try admin's primary key first!
+        # If under 8 uses -> Try admin's primary key first!
         # Otherwise -> Try custom key first, fallback to backup pool.
         keys_to_try = []
-        if usage_count < 10:
+        if usage_count < 8:
             if admin_primary and admin_primary.strip():
                 keys_to_try.append((admin_primary.strip(), True))
             if custom_key and custom_key.strip():
@@ -2309,7 +2309,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                     update_user_quota(user_id, new_count, current_date)
                     caption_text = (
                         f"📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**\n"
-                        f"*(ថ្ងៃនេះបងប្រើអស់ {new_count}/10 ដង | ថ្ងៃស្អែកបងអាចបន្តប្រើកូតាឥតគិតថ្លៃបានឡើងវិញបាទ)*"
+                        f"*(ថ្ងៃនេះបងប្រើអស់ {new_count}/8 ដង | ថ្ងៃស្អែកបងអាចបន្តប្រើកូតាឥតគិតថ្លៃបានឡើងវិញបាទ)*"
                     )
                 else:
                     caption_text = (
@@ -3054,9 +3054,9 @@ async def quota_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         f"📊 **ព័ត៌មានកូតាប្រចាំថ្ងៃរបស់បង ៖**\n\n"
         f"📅 ថ្ងៃនេះ ៖ `{current_date}`\n"
-        f"🔄 កូតាប្រើប្រាស់ ៖ `{usage_count} / 10 ដង`\n"
+        f"🔄 កូតាប្រើប្រាស់ ៖ `{usage_count} / 8 ដង`\n"
         f"🔑 API Key ផ្ទាល់ខ្លួន ៖ `{has_custom}`\n\n"
-        f"💡 *បញ្ជាក់* ៖ ប្រសិនបើបងប្រើប្រាស់អស់ ១០ ដងហើយ បងត្រូវកំណត់ API Key ផ្ទាល់ខ្លួនតាមរយៈ `/setkey <API_KEY>` ទើបអាចបន្តប្រើប្រាស់បានបាទ។",
+        f"💡 *បញ្ជាក់* ៖ ប្រសិនបើបងប្រើប្រាស់អស់ ៨ ដងហើយ បងត្រូវកំណត់ API Key ផ្ទាល់ខ្លួនតាមរយៈ `/setkey <API_KEY>` ទើបអាចបន្តប្រើប្រាស់បានបាទ។",
         parse_mode="Markdown"
     )
 
