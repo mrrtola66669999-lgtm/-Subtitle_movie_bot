@@ -2838,17 +2838,21 @@ async def test_backups():
     
     for idx, key in enumerate(keys, 1):
         key_end = key[-6:] if len(key) > 6 else ""
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={key}"
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.post(url, json=payload, headers=headers, timeout=5) as resp:
-                    res_text = await resp.text()
-                    if resp.status == 200:
-                        results.append({"index": idx, "key_end": key_end, "status": "WORKING (200 OK)"})
-                    else:
-                        results.append({"index": idx, "key_end": key_end, "status": f"FAILED (Status {resp.status})", "response": res_text[:120]})
-        except Exception as e:
-            results.append({"index": idx, "key_end": key_end, "status": "FAILED", "error": str(e)[:120]})
+        test_models = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash", "gemini-flash-latest"]
+        model_results = {}
+        for m in test_models:
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}"
+            try:
+                async with aiohttp.ClientSession() as session:
+                    async with session.post(url, json=payload, headers=headers, timeout=5) as resp:
+                        res_text = await resp.text()
+                        if resp.status == 200:
+                            model_results[m] = "WORKING (200 OK)"
+                        else:
+                            model_results[m] = f"FAILED ({resp.status}): {res_text[:60]}"
+            except Exception as e:
+                model_results[m] = f"ERROR: {str(e)[:60]}"
+        results.append({"index": idx, "key_end": key_end, "models": model_results})
             
     return {"total_keys": len(keys), "results": results}
 
