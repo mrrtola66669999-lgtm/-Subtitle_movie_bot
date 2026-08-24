@@ -2817,13 +2817,13 @@ async def test_backups():
     import json
     import os
     import aiohttp
+    import asyncio
     
     pool_str = os.getenv("GEMINI_API_KEY_POOL")
     if not pool_str:
         return {"error": "No GEMINI_API_KEY_POOL found in environment variables."}
         
     keys = [k.strip() for k in pool_str.split(",") if k.strip()]
-    results = []
     
     payload = {
         "contents": [
@@ -2836,24 +2836,35 @@ async def test_backups():
     }
     headers = {"Content-Type": "application/json"}
     
-    for idx, key in enumerate(keys, 1):
+    async def test_single_key_model(session, key, model):
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+        try:
+            async with session.post(url, json=payload, headers=headers, timeout=5) as resp:
+                res_text = await resp.text()
+                if resp.status == 200:
+                    return model, "WORKING (200 OK)"
+                else:
+                    try:
+                        err_data = json.loads(res_text)
+                        msg = err_data["error"]["message"]
+                    except Exception:
+                        msg = res_text[:60]
+                    return model, f"FAILED ({resp.status}): {msg}"
+        except Exception as e:
+            return model, f"ERROR: {str(e)[:60]}"
+            
+    async def test_single_key(session, idx, key):
         key_end = key[-6:] if len(key) > 6 else ""
         test_models = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash", "gemini-flash-latest"]
-        model_results = {}
-        for m in test_models:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent?key={key}"
-            try:
-                async with aiohttp.ClientSession() as session:
-                    async with session.post(url, json=payload, headers=headers, timeout=5) as resp:
-                        res_text = await resp.text()
-                        if resp.status == 200:
-                            model_results[m] = "WORKING (200 OK)"
-                        else:
-                            model_results[m] = f"FAILED ({resp.status}): {res_text[:60]}"
-            except Exception as e:
-                model_results[m] = f"ERROR: {str(e)[:60]}"
-        results.append({"index": idx, "key_end": key_end, "models": model_results})
-            
+        tasks = [test_single_key_model(session, key, m) for m in test_models]
+        model_results_list = await asyncio.gather(*tasks)
+        model_results = {m: status for m, status in model_results_list}
+        return {"index": idx, "key_end": key_end, "models": model_results}
+        
+    async with aiohttp.ClientSession() as session:
+        tasks = [test_single_key(session, idx, key) for idx, key in enumerate(keys, 1)]
+        results = await asyncio.gather(*tasks)
+        
     return {"total_keys": len(keys), "results": results}
 
 @app.get("/debug-db")
