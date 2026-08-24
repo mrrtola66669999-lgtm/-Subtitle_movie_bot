@@ -2812,6 +2812,46 @@ def debug_logs():
     except Exception as e:
         return {"error": str(e)}
 
+@app.get("/test-backups")
+async def test_backups():
+    import json
+    import os
+    import aiohttp
+    
+    pool_str = os.getenv("GEMINI_API_KEY_POOL")
+    if not pool_str:
+        return {"error": "No GEMINI_API_KEY_POOL found in environment variables."}
+        
+    keys = [k.strip() for k in pool_str.split(",") if k.strip()]
+    results = []
+    
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": "Hello"}
+                ]
+            }
+        ]
+    }
+    headers = {"Content-Type": "application/json"}
+    
+    for idx, key in enumerate(keys, 1):
+        key_end = key[-6:] if len(key) > 6 else ""
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={key}"
+        try:
+            async with aiohttp.ClientSession() as session:
+                async with session.post(url, json=payload, headers=headers, timeout=5) as resp:
+                    res_text = await resp.text()
+                    if resp.status == 200:
+                        results.append({"index": idx, "key_end": key_end, "status": "WORKING (200 OK)"})
+                    else:
+                        results.append({"index": idx, "key_end": key_end, "status": f"FAILED (Status {resp.status})", "response": res_text[:120]})
+        except Exception as e:
+            results.append({"index": idx, "key_end": key_end, "status": "FAILED", "error": str(e)[:120]})
+            
+    return {"total_keys": len(keys), "results": results}
+
 @app.get("/debug-db")
 def debug_db():
     try:
