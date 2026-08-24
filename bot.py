@@ -2855,7 +2855,7 @@ async def test_backups():
             
     async def test_single_key(session, idx, key):
         key_end = key[-6:] if len(key) > 6 else ""
-        test_models = ["gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash", "gemini-flash-latest"]
+        test_models = ["gemini-3.6-flash", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-1.5-flash", "gemini-flash-latest"]
         tasks = [test_single_key_model(session, key, m) for m in test_models]
         model_results_list = await asyncio.gather(*tasks)
         model_results = {m: status for m, status in model_results_list}
