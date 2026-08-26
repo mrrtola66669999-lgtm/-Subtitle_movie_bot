@@ -1144,33 +1144,36 @@ def scrape_kuaishou_direct_url(url):
     return None
 
 def download_kuaishou_video(url, output_path):
-    """Downloads a video from a Kuaishou link by scraping or using yt-dlp as fallback."""
-    # Step 1: Try scraping direct MP4 URL first
-    print(f"Attempting to scrape direct video link for: {url}")
-    direct_url = scrape_kuaishou_direct_url(url)
-    if direct_url:
-        max_retries = 3
-        for attempt in range(1, max_retries + 1):
-            try:
-                print(f"Scrape successful! Downloading direct MP4 (Attempt {attempt}/{max_retries}): {direct_url[:100]}...")
-                headers = {
-                    'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1'
-                }
-                req = urllib.request.Request(direct_url, headers=headers)
-                with urllib.request.urlopen(req, timeout=30) as response, open(output_path, 'wb') as out_file:
-                    shutil.copyfileobj(response, out_file)
-                if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
-                    print("Direct download complete.")
-                    return True
-            except Exception as e:
-                print(f"Direct download attempt {attempt} failed: {e}")
-                if attempt < max_retries:
-                    import time
-                    time.sleep(2)
-                else:
-                    print("All direct download attempts failed. Falling back to yt-dlp.")
+    """Downloads a video from a Kuaishou or TikTok link by scraping or using yt-dlp."""
+    # Step 1: Try scraping direct MP4 URL first only if it is a Kuaishou link
+    is_kuaishou = "kuaishou.com" in url.lower() or "kwaixiaodian.com" in url.lower()
+    
+    if is_kuaishou:
+        print(f"Attempting to scrape direct video link for: {url}")
+        direct_url = scrape_kuaishou_direct_url(url)
+        if direct_url:
+            max_retries = 3
+            for attempt in range(1, max_retries + 1):
+                try:
+                    print(f"Scrape successful! Downloading direct MP4 (Attempt {attempt}/{max_retries}): {direct_url[:100]}...")
+                    headers = {
+                        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1'
+                    }
+                    req = urllib.request.Request(direct_url, headers=headers)
+                    with urllib.request.urlopen(req, timeout=30) as response, open(output_path, 'wb') as out_file:
+                        shutil.copyfileobj(response, out_file)
+                    if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+                        print("Direct download complete.")
+                        return True
+                except Exception as e:
+                    print(f"Direct download attempt {attempt} failed: {e}")
+                    if attempt < max_retries:
+                        import time
+                        time.sleep(2)
+                    else:
+                        print("All direct download attempts failed. Falling back to yt-dlp.")
             
-    # Step 2: Fallback to yt-dlp
+    # Step 2: Fallback / Direct to yt-dlp
     cmd = [
         "yt-dlp",
         "-o", output_path,
@@ -1180,7 +1183,7 @@ def download_kuaishou_video(url, output_path):
     try:
         # Filter non-ascii characters from print
         safe_url = url.encode('ascii', errors='replace').decode('ascii')
-        print(f"Running yt-dlp to download Kuaishou video from: {safe_url}")
+        print(f"Running yt-dlp to download video from: {safe_url}")
         subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
         return os.path.exists(output_path) and os.path.getsize(output_path) > 0
     except subprocess.TimeoutExpired:
@@ -1757,14 +1760,16 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             video_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_input.mp4")
             await process_video_file(update, context, user_id, video_file, video_path)
 
-    # 3. Kuaishou video URL
-    elif update.message.text and ("kuaishou.com" in update.message.text.lower() or "kwaixiaodian.com" in update.message.text.lower()):
+    # 3. Kuaishou or TikTok video URL
+    elif update.message.text and ("kuaishou.com" in update.message.text.lower() or "kwaixiaodian.com" in update.message.text.lower() or "tiktok.com" in update.message.text.lower()):
         matched = True
         # Extract only the HTTP/HTTPS URL to avoid sharing descriptions crashing yt-dlp
         url_match = re.search(r'(https?://[^\s"]+)', update.message.text)
         url = url_match.group(1) if url_match else update.message.text.strip()
         video_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_input.mp4")
-        status_msg = await update.message.reply_text("📥 កំពុងទាញយកវីដេអូពី Kuaishou... សូមរង់ចាំ")
+        
+        service_name = "TikTok" if "tiktok.com" in url.lower() else "Kuaishou"
+        status_msg = await update.message.reply_text(f"📥 កំពុងទាញយកវីដេអូពី {service_name}... សូមរង់ចាំ")
         download_success = await asyncio.to_thread(download_kuaishou_video, url, video_path)
         
         if download_success:
@@ -1794,7 +1799,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             # Send original audio MP3 immediately
             await extract_and_send_original_audio(update, context, user_id, video_path, send_prompt_button=(not user_data[user_id]["srt_text"]))
         else:
-            await status_msg.edit_text("❌ ការទាញយកវីដេអូពី Kuaishou បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")
+            await status_msg.edit_text(f"❌ ការទាញយកវីដេអូពី {service_name} បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")
             return
 
     # Direct API Key paste auto-save
