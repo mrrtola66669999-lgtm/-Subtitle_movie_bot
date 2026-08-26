@@ -1143,10 +1143,43 @@ def scrape_kuaishou_direct_url(url):
         print(f"Failed to scrape direct Kuaishou URL: {e}")
     return None
 
+def download_tiktok_via_tikwm(url, output_path):
+    """Downloads a TikTok video using the TikWM API."""
+    import urllib.request
+    import urllib.parse
+    import json
+    import shutil
+    
+    print(f"Attempting to download TikTok video via TikWM API for: {url}")
+    api_url = "https://www.tikwm.com/api/"
+    try:
+        data = urllib.parse.urlencode({"url": url}).encode("utf-8")
+        req = urllib.request.Request(api_url, data=data, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            res = json.loads(resp.read().decode("utf-8"))
+            if res.get("code") == 0 and "data" in res and "play" in res["data"]:
+                play_url = res["data"]["play"]
+                print(f"TikWM API lookup successful! Downloading video from CDN...")
+                
+                # Download the direct video URL
+                dl_req = urllib.request.Request(play_url, headers={"User-Agent": "Mozilla/5.0"})
+                with urllib.request.urlopen(dl_req, timeout=30) as dl_resp, open(output_path, 'wb') as out_file:
+                    shutil.copyfileobj(dl_resp, out_file)
+                
+                if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+                    print("TikTok TikWM download complete.")
+                    return True
+            else:
+                print(f"TikWM API returned error: {res.get('msg')}")
+    except Exception as e:
+        print(f"TikWM API download failed: {e}")
+    return False
+
 def download_kuaishou_video(url, output_path):
     """Downloads a video from a Kuaishou or TikTok link by scraping or using yt-dlp."""
     # Step 1: Try scraping direct MP4 URL first only if it is a Kuaishou link
     is_kuaishou = "kuaishou.com" in url.lower() or "kwaixiaodian.com" in url.lower()
+    is_tiktok = "tiktok.com" in url.lower()
     
     if is_kuaishou:
         print(f"Attempting to scrape direct video link for: {url}")
@@ -1172,6 +1205,11 @@ def download_kuaishou_video(url, output_path):
                         time.sleep(2)
                     else:
                         print("All direct download attempts failed. Falling back to yt-dlp.")
+                        
+    elif is_tiktok:
+        # Try TikWM API first
+        if download_tiktok_via_tikwm(url, output_path):
+            return True
             
     # Step 2: Fallback / Direct to yt-dlp with Chrome browser impersonation to bypass TikTok blocks
     import sys
