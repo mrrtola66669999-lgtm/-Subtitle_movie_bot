@@ -1174,8 +1174,9 @@ def download_kuaishou_video(url, output_path):
                         print("All direct download attempts failed. Falling back to yt-dlp.")
             
     # Step 2: Fallback / Direct to yt-dlp with Chrome browser impersonation to bypass TikTok blocks
+    import sys
     cmd = [
-        "yt-dlp",
+        sys.executable, "-m", "yt_dlp",
         "--impersonate", "chrome",
         "-o", output_path,
         "-f", "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best", # Download best HD quality MP4 video
