@@ -3098,9 +3098,11 @@ async def quota_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         update_user_quota(user_id, 0, current_date)
         
     has_custom = "មានហើយ (បានកំណត់រួច)" if user.get("custom_api_key") else "មិនទាន់មាន (អត់)"
+    premium_text = get_premium_status_text(user_id)
     
     await update.message.reply_text(
-        f"📊 **ព័ត៌មានកូតាប្រចាំថ្ងៃរបស់បង ៖**\n\n"
+        f"📊 **ព័ត៌មានគណនី និងកូតារបស់បង ៖**\n\n"
+        f"⭐ ស្ថានភាពគណនី ៖ {premium_text}\n"
         f"📅 ថ្ងៃនេះ ៖ `{current_date}`\n"
         f"🔄 កូតាប្រើប្រាស់ ៖ `{usage_count} / 7 ដង`\n"
         f"🔑 API Key ផ្ទាល់ខ្លួន ៖ `{has_custom}`\n\n"
