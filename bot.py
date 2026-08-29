@@ -1352,8 +1352,8 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             timeout_gen = aiohttp.ClientTimeout(total=90)
             
             # Configure retry parameters based on whether this is the admin paid key
-            max_attempts = 2 if is_admin else 1
-            sleep_time = 1.5 if is_admin else 0
+            max_attempts = 3 if is_admin else 2
+            sleep_time = 3.0 if is_admin else 2.0
             
             # Retry loop for 503 temporary demand spikes
             gen_text = ""
@@ -1372,7 +1372,7 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             if not success:
                 fallback_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={clean_key}"
                 print("Falling back to gemini-flash-latest...")
-                fallback_attempts = 2 if is_admin else 1
+                fallback_attempts = 3 if is_admin else 2
                 for attempt in range(fallback_attempts):
                     async with session.post(fallback_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
                         gen_text = await resp.text()
@@ -2296,6 +2296,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             except Exception:
                 pass
                 
+            last_text = ""
             while not transcribe_task.done():
                 if pct < 50:
                     pct += 5
@@ -2316,10 +2317,12 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                     f"▓▓▓ [{bar}] {pct}% រង់ចាំ...\n\n"
                     "👉 សូមកុំទាន់ចាកចេញពីផ្ទាំងនេះបាទ"
                 )
-                try:
-                    await transcribe_msg.edit_text(progress_text, parse_mode="Markdown")
-                except Exception:
-                    pass
+                if progress_text != last_text:
+                    try:
+                        await transcribe_msg.edit_text(progress_text, parse_mode="Markdown")
+                        last_text = progress_text
+                    except Exception:
+                        pass
                 await asyncio.sleep(2.5)
                 
         update_task = asyncio.create_task(update_progress())
