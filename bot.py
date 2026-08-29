@@ -3181,6 +3181,47 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as e:
         await update.message.reply_text(f"⚠️ កំហុសក្នុងការទាញស្ថិតិ ៖ {e}")
 
+async def give_premium_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin-only command to manually grant premium to a user. Usage: /giveprem <user_id> <days>"""
+    user_id = update.effective_user.id
+    if user_id != 1043240083:
+        return
+
+    if not context.args or len(context.args) < 2:
+        await update.message.reply_text("💡 **របៀបប្រើប្រាស់៖** `/giveprem <User_ID> <ចំនួនថ្ងៃ>`")
+        return
+
+    try:
+        target_id = int(context.args[0])
+        days = int(context.args[1])
+    except ValueError:
+        await update.message.reply_text("❌ User ID និងចំនួនថ្ងៃ ត្រូវតែជាលេខរៀងបាទ។")
+        return
+
+    try:
+        add_user(target_id)
+        import time
+        now = int(time.time())
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + days * 86400, target_id))
+        conn.commit()
+        conn.close()
+        
+        await update.message.reply_text(f"✅ **ធ្វើបច្ចុប្បន្នភាពជោគជ័យ!**\n\nបានបើក Premium ជូនគណនី ID `{target_id}` រយៈពេល `{days}` ថ្ងៃ រួចរាល់ហើយបាទ។")
+        
+        # Notify the user
+        try:
+            await context.bot.send_message(
+                chat_id=target_id,
+                text=f"🎉 **គណនីរបស់បងត្រូវបានបើកគម្រោង Premium រួចរាល់ហើយ!**\n\nរយៈពេល៖ `{days} ថ្ងៃ`\n👉 បងអាចផ្ញើឯកសារវីដេអូ ឬឯកសារផ្សេងៗដើម្បីដំណើរការបកប្រែបានភ្លាមៗបាទបង!",
+                parse_mode="Markdown"
+            )
+        except Exception as notify_err:
+            print(f"Failed to notify manual premium upgrade to user {target_id}: {notify_err}")
+    except Exception as e:
+        await update.message.reply_text(f"❌ មានកំហុសក្នុងការកែសម្រួលទិន្នន័យ៖ {e}")
+
 def main():
     global global_application
     if not BOT_TOKEN or BOT_TOKEN == "YOUR_TELEGRAM_BOT_TOKEN_HERE":
@@ -3247,6 +3288,7 @@ def main():
     application.add_handler(CommandHandler("delkey", del_key_command))
     application.add_handler(CommandHandler("quota", quota_command))
     application.add_handler(CommandHandler("stats", stats_command))
+    application.add_handler(CommandHandler("giveprem", give_premium_command))
     application.add_handler(CallbackQueryHandler(voice_selection_callback))
     application.add_handler(MessageHandler(filters.ALL, handle_message))
     
