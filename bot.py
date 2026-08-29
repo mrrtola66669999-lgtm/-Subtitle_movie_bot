@@ -18,6 +18,7 @@ def custom_print(*args, **kwargs):
         pass
 builtins.print = custom_print
 
+import random
 import logging
 class FileLogHandler(logging.Handler):
     def emit(self, record):
@@ -1993,7 +1994,6 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 if k_clean and k_clean != admin_primary:
                     backup_pool.append(k_clean)
                     
-        import random
         selected_backups = random.sample(backup_pool, min(2, len(backup_pool))) if backup_pool else []
         
         keys_to_try = []
@@ -2221,7 +2221,6 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                     
         # Select at most 2 random backup keys from the pool to load-balance traffic
         # and prevent extremely long wait times at 99% if all keys are rate-limited or congested.
-        import random
         selected_backups = random.sample(backup_pool, min(2, len(backup_pool))) if backup_pool else []
 
         # Build the prioritized list of keys to try:
