@@ -2491,8 +2491,10 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             async with aiohttp.ClientSession() as session:
                 # Use a tighter timeout of 5 seconds for the API call
                 async with session.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5) as response:
-                    if response.status == 201:
+                    print(f"Payment API response status: {response.status}")
+                    if response.status in [200, 201]:
                         res_json = await response.json()
+                        print(f"Payment API JSON response: {res_json}")
                         if res_json.get("status") == "success" and res_json.get("data"):
                             qr_data = res_json["data"][0]
                             qr_image_url = qr_data.get("link_qr_code")
