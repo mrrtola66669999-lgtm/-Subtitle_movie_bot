@@ -663,16 +663,16 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
             # Check via payment-system.dev check_md5 API
             api_url = f"https://www.payment-system.dev/api/v1/?type=check_md5&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&md5={transaction_id}"
             try:
-                import aiohttp
-                async with aiohttp.ClientSession() as session:
-                    async with session.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=10) as response:
-                        if response.status == 200:
-                            res_json = await response.json()
-                            api_status = res_json.get("status")
-                            if api_status in ["success", "paid", "SUCCESS", "PAID"]:
-                                status = "SUCCESS"
-                            elif api_status in ["failed", "expired", "FAILED", "EXPIRED"]:
-                                status = "FAILED"
+                from curl_cffi.requests import AsyncSession
+                async with AsyncSession() as session:
+                    response = await session.get(api_url, impersonate="chrome", timeout=10)
+                    if response.status_code == 200:
+                        res_json = response.json()
+                        api_status = res_json.get("status")
+                        if api_status in ["success", "paid", "SUCCESS", "PAID"]:
+                            status = "SUCCESS"
+                        elif api_status in ["failed", "expired", "FAILED", "EXPIRED"]:
+                            status = "FAILED"
             except Exception as e:
                 print(f"Error checking payment via API: {e}")
         else:
@@ -2487,18 +2487,18 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         is_fallback = False
         
         try:
-            import aiohttp
-            async with aiohttp.ClientSession() as session:
+            from curl_cffi.requests import AsyncSession
+            async with AsyncSession() as session:
                 # Use a tighter timeout of 5 seconds for the API call
-                async with session.get(api_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5) as response:
-                    print(f"Payment API response status: {response.status}")
-                    if response.status in [200, 201]:
-                        res_json = await response.json()
-                        print(f"Payment API JSON response: {res_json}")
-                        if res_json.get("status") == "success" and res_json.get("data"):
-                            qr_data = res_json["data"][0]
-                            qr_image_url = qr_data.get("link_qr_code")
-                            txn_id = qr_data.get("md5") # We use md5 as the txn_id
+                response = await session.get(api_url, impersonate="chrome", timeout=5)
+                print(f"Payment API response status: {response.status_code}")
+                if response.status_code in [200, 201]:
+                    res_json = response.json()
+                    print(f"Payment API JSON response: {res_json}")
+                    if res_json.get("status") == "success" and res_json.get("data"):
+                        qr_data = res_json["data"][0]
+                        qr_image_url = qr_data.get("link_qr_code")
+                        txn_id = qr_data.get("md5") # We use md5 as the txn_id
         except Exception as e:
             print(f"Failed to generate dynamic QR from payment system API: {e}")
             
@@ -2530,14 +2530,14 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         # Only download locally if it is NOT the static fallback QR (qrserver.com is never blocked by Namecheap)
         if not is_fallback:
             try:
-                import aiohttp
-                async with aiohttp.ClientSession() as session:
+                from curl_cffi.requests import AsyncSession
+                async with AsyncSession() as session:
                     # Use a tighter timeout of 5 seconds for the image download
-                    async with session.get(qr_image_url, headers={"User-Agent": "Mozilla/5.0"}, timeout=5) as img_response:
-                        if img_response.status == 200:
-                            with open(local_qr_path, "wb") as f:
-                                f.write(await img_response.read())
-                            download_success = os.path.exists(local_qr_path) and os.path.getsize(local_qr_path) > 0
+                    img_response = await session.get(qr_image_url, impersonate="chrome", timeout=5)
+                    if img_response.status_code == 200:
+                        with open(local_qr_path, "wb") as f:
+                            f.write(img_response.content)
+                        download_success = os.path.exists(local_qr_path) and os.path.getsize(local_qr_path) > 0
             except Exception as e:
                 print(f"Failed to download QR image locally: {e}")
             
