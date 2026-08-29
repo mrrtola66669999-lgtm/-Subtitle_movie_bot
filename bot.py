@@ -3027,12 +3027,9 @@ async def post_init(application: Application) -> None:
         # Register Bot Commands Menu
         from telegram import BotCommand, BotCommandScopeChat
         
-        # Register default commands for all users (enables the Menu button for everyone)
+        # Register default commands for all users (shows ONLY /quota for a clean menu)
         default_commands = [
-            BotCommand("start", "🤖 ចាប់ផ្តើមប្រើប្រាស់ Bot"),
-            BotCommand("quota", "📊 ពិនិត្យគណនី និងកូតា"),
-            BotCommand("setkey", "🔑 កំណត់ API Key ផ្ទាល់ខ្លួន"),
-            BotCommand("delkey", "🗑️ លុប API Key ផ្ទាល់ខ្លួន")
+            BotCommand("quota", "📊 ពិនិត្យគណនី និងកូតា")
         ]
         try:
             await application.bot.set_my_commands(default_commands)
