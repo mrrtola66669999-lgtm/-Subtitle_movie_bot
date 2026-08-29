@@ -2882,6 +2882,30 @@ def debug_db():
     except Exception as e:
         return {"error": str(e)}
 
+@app.get("/inspect-user")
+def inspect_user_endpoint(user_id: int):
+    try:
+        import sqlite3
+        conn = sqlite3.connect(DB_FILE)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        
+        cursor.execute("SELECT * FROM users WHERE telegram_id = ?", (user_id,))
+        user_row = cursor.fetchone()
+        user_dict = dict(user_row) if user_row else None
+        
+        cursor.execute("SELECT * FROM pending_payments WHERE telegram_id = ?", (user_id,))
+        pending_rows = cursor.fetchall()
+        pending_list = [dict(r) for r in pending_rows]
+        
+        conn.close()
+        return {
+            "user": user_dict,
+            "pending_payments": pending_list
+        }
+    except Exception as e:
+        return {"error": str(e)}
+
 # Raw key debug endpoint removed after validation
 
 @app.get("/show-traceback")
