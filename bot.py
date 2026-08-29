@@ -3061,13 +3061,14 @@ async def post_init(application: Application) -> None:
         except Exception as set_default_err:
             print(f"Failed to set default commands: {set_default_err}")
         
-        # Admin-only commands menu (shows /stats in addition to normal commands)
+        # Admin-only commands menu (shows /stats and /giveprem in addition to normal commands)
         admin_commands = [
             BotCommand("start", "🤖 ចាប់ផ្តើមប្រើប្រាស់ Bot"),
             BotCommand("quota", "📊 ពិនិត្យគណនី និងកូតា"),
             BotCommand("setkey", "🔑 កំណត់ API Key ផ្ទាល់ខ្លួន"),
             BotCommand("delkey", "🗑️ លុប API Key ផ្ទាល់ខ្លួន"),
-            BotCommand("stats", "📈 ពិនិត្យស្ថិតិប្រព័ន្ធ (Admin Only)")
+            BotCommand("stats", "📈 ពិនិត្យស្ថិតិប្រព័ន្ធ (Admin Only)"),
+            BotCommand("giveprem", "👑 បើក Premium ជូន User (Admin Only)")
         ]
         await application.bot.set_my_commands(admin_commands, scope=BotCommandScopeChat(chat_id=1043240083))
         print("Bot commands registered successfully for default and admin scope.")
