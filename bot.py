@@ -2477,8 +2477,11 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                     print(f"Payment API JSON response: {res_json}")
                     if res_json.get("status") == "success" and res_json.get("data"):
                         qr_data = res_json["data"][0]
-                        qr_image_url = qr_data.get("link_qr_code")
+                        qr_payload = qr_data.get("qr")
                         txn_id = qr_data.get("md5") # We use md5 as the txn_id
+                        if qr_payload:
+                            qr_image_url = f"https://api.qrserver.com/v1/create-qr-code/?size=400x400&data={urllib.parse.quote(qr_payload)}"
+                            print(f"Generated dynamic QR image URL for payment-system.dev MD5: {txn_id}")
         except Exception as e:
             print(f"Failed to generate dynamic QR from payment system API: {e}")
             
