@@ -413,6 +413,88 @@ BAKONG_ACCOUNT_NAME = "Tola chenda"
 BAKONG_CITY = "Phnom Penh"
 BAKONG_API_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7ImlkIjoiMTE3YTYxZGFiZGI4NDI2ZCJ9LCJpYXQiOjE3ODQ4MjQwNjIsImV4cCI6MTc5MjYwMDA2Mn0._0fe-7upa9j-HM5BcxR29qd5eZwjPLVVA1hq34trJ_k"
 
+def create_khqr_card_bytes(qr_payload: str) -> bytes:
+    """Generates the official styled KHQR red template card with center dollar badge in memory."""
+    import io
+    import qrcode
+    from PIL import Image, ImageDraw, ImageFont
+
+    qr = qrcode.QRCode(
+        version=None,
+        error_correction=qrcode.constants.ERROR_CORRECT_H,
+        box_size=10,
+        border=2,
+    )
+    qr.add_data(qr_payload)
+    qr.make(fit=True)
+    qr_img = qr.make_image(fill_color="black", back_color="white").convert("RGBA")
+    qr_size = 420
+    qr_img = qr_img.resize((qr_size, qr_size), Image.Resampling.LANCZOS)
+
+    # Center Dollar Badge
+    logo_radius = 36
+    center_x = qr_size // 2
+    center_y = qr_size // 2
+    qr_draw = ImageDraw.Draw(qr_img)
+    qr_draw.ellipse(
+        [center_x - logo_radius - 4, center_y - logo_radius - 4, center_x + logo_radius + 4, center_y + logo_radius + 4],
+        fill="white"
+    )
+    qr_draw.ellipse(
+        [center_x - logo_radius, center_y - logo_radius, center_x + logo_radius, center_y + logo_radius],
+        fill="black"
+    )
+    try:
+        font_dollar = ImageFont.truetype("arial.ttf", 44)
+    except Exception:
+        font_dollar = ImageFont.load_default()
+        
+    bbox = qr_draw.textbbox((0, 0), "$", font=font_dollar)
+    w = bbox[2] - bbox[0]
+    h = bbox[3] - bbox[1]
+    qr_draw.text((center_x - w // 2 - bbox[0], center_y - h // 2 - bbox[1]), "$", fill="white", font=font_dollar)
+
+    # KHQR Card Background
+    card_w, card_h = 540, 660
+    card = Image.new("RGBA", (card_w, card_h), (255, 255, 255, 0))
+    card_draw = ImageDraw.Draw(card)
+    corner_radius = 35
+    card_draw.rounded_rectangle([0, 0, card_w, card_h], radius=corner_radius, fill="white", outline="#E5E7EB", width=2)
+
+    # Top Red Banner
+    banner_h = 120
+    header = Image.new("RGBA", (card_w, banner_h), (0, 0, 0, 0))
+    header_draw = ImageDraw.Draw(header)
+    header_draw.rounded_rectangle([0, 0, card_w, banner_h + 30], radius=corner_radius, fill="#E11B22")
+    header_draw.polygon([(card_w - 60, banner_h), (card_w, banner_h - 40), (card_w, banner_h + 30), (card_w - 60, banner_h + 30)], fill="white")
+    card.alpha_composite(header, (0, 0))
+    card_draw.rounded_rectangle([0, 0, card_w, card_h], radius=corner_radius, outline="#D1D5DB", width=2)
+
+    # KHQR Logo Text
+    try:
+        font_khqr = ImageFont.truetype("arialbd.ttf", 42)
+    except Exception:
+        try:
+            font_khqr = ImageFont.truetype("DejaVuSans-Bold.ttf", 42)
+        except Exception:
+            font_khqr = ImageFont.load_default()
+            
+    khqr_text = "KHQR"
+    bbox_k = card_draw.textbbox((0, 0), khqr_text, font=font_khqr)
+    kw = bbox_k[2] - bbox_k[0]
+    card_draw.text(((card_w - kw) // 2, 40), khqr_text, fill="white", font=font_khqr)
+
+    # Paste QR Code
+    qr_pos_x = (card_w - qr_size) // 2
+    qr_pos_y = banner_h + 45
+    card.alpha_composite(qr_img, (qr_pos_x, qr_pos_y))
+
+    final_img = Image.new("RGB", (card_w, card_h), "white")
+    final_img.paste(card, (0, 0), card)
+    buf = io.BytesIO()
+    final_img.save(buf, format="PNG", quality=95)
+    return buf.getvalue()
+
 def crc16_ccitt(data: str) -> str:
     """Calculates EMVCo standard CRC16-CCITT checksum (initial value 0xFFFF)."""
     crc = 0xFFFF
@@ -2485,12 +2567,11 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         except Exception as e:
             print(f"Failed to generate dynamic QR from payment system API: {e}")
             
-        # Fallback to static QR if API fails
-        if not qr_image_url or not txn_id:
+        # Fallback to static QR payload if API fails
+        if not qr_payload or not txn_id:
             is_fallback = True
             txn_id = "TXN" + "".join(random.choices(string.ascii_uppercase + string.digits, k=10))
-            khqr_payload = "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
-            qr_image_url = f"https://api.qrserver.com/v1/create-qr-code/?size=350x350&data={urllib.parse.quote(khqr_payload)}"
+            qr_payload = "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
         
         checkout_text = (
             f"💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium ({days} ថ្ងៃ)**\n\n"
@@ -2506,51 +2587,39 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
         
-        # Download the QR image locally to bypass Namecheap ModSecurity blocking Telegram's user-agent
-        local_qr_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_qr.png")
-        download_success = False
-        
-        # Only download locally if it is NOT the static fallback QR (qrserver.com is never blocked by Namecheap)
-        if not is_fallback:
-            try:
-                from curl_cffi.requests import AsyncSession
-                async with AsyncSession() as session:
-                    # Use a tighter timeout of 5 seconds for the image download
-                    img_response = await session.get(qr_image_url, impersonate="chrome", timeout=5)
-                    if img_response.status_code == 200:
-                        with open(local_qr_path, "wb") as f:
-                            f.write(img_response.content)
-                        download_success = os.path.exists(local_qr_path) and os.path.getsize(local_qr_path) > 0
-            except Exception as e:
-                print(f"Failed to download QR image locally: {e}")
+        # Render official styled KHQR red card template in memory
+        qr_card_bytes = None
+        try:
+            qr_card_bytes = create_khqr_card_bytes(qr_payload)
+        except Exception as err:
+            print(f"Failed to generate styled KHQR card image: {err}")
             
         # Delete selection text message and send photo with checkout details
         try: await query.message.delete()
         except Exception: pass
         
         try:
-            if download_success:
-                with open(local_qr_path, 'rb') as photo_file:
-                    checkout_msg = await context.bot.send_photo(
-                        chat_id=user_id,
-                        photo=photo_file,
-                        caption=checkout_text,
-                        reply_markup=reply_markup,
-                        parse_mode="Markdown"
-                    )
-            else:
-                # Fallback to URL in case local download failed or using static qrserver QR
+            if qr_card_bytes:
+                import io
                 checkout_msg = await context.bot.send_photo(
                     chat_id=user_id,
-                    photo=qr_image_url,
+                    photo=io.BytesIO(qr_card_bytes),
                     caption=checkout_text,
                     reply_markup=reply_markup,
                     parse_mode="Markdown"
                 )
-        finally:
-            if os.path.exists(local_qr_path):
-                try: os.remove(local_qr_path)
-                except Exception: pass
+            else:
+                # Fallback to qrserver URL in case Pillow card generation fails
+                fallback_url = f"https://api.qrserver.com/v1/create-qr-code/?size=400x400&data={urllib.parse.quote(qr_payload)}"
+                checkout_msg = await context.bot.send_photo(
+                    chat_id=user_id,
+                    photo=fallback_url,
+                    caption=checkout_text,
+                    reply_markup=reply_markup,
+                    parse_mode="Markdown"
+                )
+        except Exception as send_err:
+            print(f"Failed to send checkout photo message: {send_err}")
         
         # Save checkout metadata in active payments
         active_payments[user_id] = {
