@@ -416,6 +416,7 @@ BAKONG_API_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7ImlkIjoiMTE
 def create_khqr_card_bytes(qr_payload: str) -> bytes:
     """Generates the official styled KHQR red template card with center dollar badge in memory."""
     import io
+    import os
     import qrcode
     from PIL import Image, ImageDraw, ImageFont
 
@@ -431,6 +432,27 @@ def create_khqr_card_bytes(qr_payload: str) -> bytes:
     qr_size = 420
     qr_img = qr_img.resize((qr_size, qr_size), Image.Resampling.LANCZOS)
 
+    # Helper function to load bundled or system bold TrueType font
+    def load_font(size: int):
+        font_paths = [
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts", "bold_font.ttf"),
+            "fonts/bold_font.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+            "arialbd.ttf",
+            "arial.ttf",
+            "C:\\Windows\\Fonts\\arialbd.ttf",
+            "C:\\Windows\\Fonts\\arial.ttf"
+        ]
+        for p in font_paths:
+            try:
+                if os.path.exists(p) or not os.path.isabs(p):
+                    return ImageFont.truetype(p, size)
+            except Exception:
+                continue
+        return None
+
     # Center Dollar Badge
     logo_radius = 36
     center_x = qr_size // 2
@@ -444,15 +466,21 @@ def create_khqr_card_bytes(qr_payload: str) -> bytes:
         [center_x - logo_radius, center_y - logo_radius, center_x + logo_radius, center_y + logo_radius],
         fill="black"
     )
-    try:
-        font_dollar = ImageFont.truetype("arial.ttf", 44)
-    except Exception:
-        font_dollar = ImageFont.load_default()
-        
-    bbox = qr_draw.textbbox((0, 0), "$", font=font_dollar)
-    w = bbox[2] - bbox[0]
-    h = bbox[3] - bbox[1]
-    qr_draw.text((center_x - w // 2 - bbox[0], center_y - h // 2 - bbox[1]), "$", fill="white", font=font_dollar)
+    
+    font_dollar = load_font(48)
+    if font_dollar:
+        bbox = qr_draw.textbbox((0, 0), "$", font=font_dollar)
+        w = bbox[2] - bbox[0]
+        h = bbox[3] - bbox[1]
+        qr_draw.text((center_x - w // 2 - bbox[0], center_y - h // 2 - bbox[1]), "$", fill="white", font=font_dollar)
+    else:
+        # High quality vector dollar fallback
+        stroke = 4
+        r = 16
+        h = 24
+        qr_draw.line([(center_x, center_y - h), (center_x, center_y + h)], fill="white", width=stroke)
+        qr_draw.arc([center_x - r, center_y - h + stroke, center_x + r, center_y + stroke // 2], start=140, end=360, fill="white", width=stroke)
+        qr_draw.arc([center_x - r, center_y - stroke // 2, center_x + r, center_y + h - stroke], start=0, end=220, fill="white", width=stroke)
 
     # KHQR Card Background
     card_w, card_h = 540, 660
@@ -471,14 +499,7 @@ def create_khqr_card_bytes(qr_payload: str) -> bytes:
     card_draw.rounded_rectangle([0, 0, card_w, card_h], radius=corner_radius, outline="#D1D5DB", width=2)
 
     # KHQR Logo Text
-    try:
-        font_khqr = ImageFont.truetype("arialbd.ttf", 42)
-    except Exception:
-        try:
-            font_khqr = ImageFont.truetype("DejaVuSans-Bold.ttf", 42)
-        except Exception:
-            font_khqr = ImageFont.load_default()
-            
+    font_khqr = load_font(42) or ImageFont.load_default()
     khqr_text = "KHQR"
     bbox_k = card_draw.textbbox((0, 0), khqr_text, font=font_khqr)
     kw = bbox_k[2] - bbox_k[0]
@@ -2583,7 +2604,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             f"💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium ({days} ថ្ងៃ)**\n\n"
             f"💵 តម្លៃ៖ **${price:.2f} USD** (ប្រើប្រាស់បាន {days} ថ្ងៃ)\n"
             f"🆔 លេខប្រតិបត្តិការ (Txn ID)៖\n`{txn_id}`\n\n"
-            "👇 សូមស្កេនរូបភាព QR ខាងក្រោមដើម្បីបង់ប្រាក់ ៖"
+            "👆 សូមស្កេនរូបភាព QR ខាងលើដើម្បីបង់ប្រាក់ ៖"
         )
         keyboard = [
             [
