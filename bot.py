@@ -611,34 +611,30 @@ test_check_counts = {}
 async def call_bakong_api(khqr_string: str, txn_id: str) -> str:
     """Calls the real NBC Bakong Open API check transaction endpoint using MD5 hash of the KHQR string."""
     import hashlib
-    import aiohttp
-    
     md5_hash = hashlib.md5(khqr_string.encode('utf-8')).hexdigest()
+    return await call_bakong_api_by_md5(md5_hash)
+
+async def call_bakong_api_by_md5(md5_hash: str) -> str:
+    """Calls the real NBC Bakong Open API check transaction endpoint directly by MD5 hash."""
     url = "https://api-bakong.nbc.gov.kh/v1/check_transaction_by_md5"
     headers = {
         "Content-Type": "application/json",
         "Authorization": f"Bearer {BAKONG_API_TOKEN}"
     }
     payload = {"md5": md5_hash}
-    
-    # 1. Real NBC Bakong API call
     try:
-        async with aiohttp.ClientSession() as session:
-            async with session.post(url, json=payload, headers=headers, timeout=10) as response:
-                if response.status == 200:
-                    res_data = await response.json()
-                    code = res_data.get("responseCode")
-                    data = res_data.get("data")
-                    if code == "0" and data:
-                        status = data.get("status")
-                        if status in ["PAID", "SUCCESS"]:
-                            return "SUCCESS"
-                else:
-                    print(f"Bakong API returned status code {response.status}")
+        from curl_cffi.requests import AsyncSession
+        async with AsyncSession() as session:
+            response = await session.post(url, json=payload, headers=headers, impersonate="chrome", timeout=10)
+            if response.status_code == 200:
+                res_data = response.json()
+                code = res_data.get("responseCode")
+                data = res_data.get("data")
+                if (code == 0 or code == "0") and data:
+                    print(f"NBC Bakong API confirmed transaction MD5 {md5_hash}: SUCCESS")
+                    return "SUCCESS"
     except Exception as e:
-        print(f"Error calling Bakong API: {e}")
-        
-    # Return PENDING if API check failed or returned unpaid
+        print(f"Error calling NBC Bakong API by MD5 {md5_hash}: {e}")
     return "PENDING"
 
 async def check_payment_and_update(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1) -> str:
@@ -660,21 +656,24 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
     
     try:
         if is_md5:
-            # Check via payment-system.dev check_md5 API
-            api_url = f"https://www.payment-system.dev/api/v1/?type=check_md5&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&md5={transaction_id}"
-            try:
-                from curl_cffi.requests import AsyncSession
-                async with AsyncSession() as session:
-                    response = await session.get(api_url, impersonate="chrome", timeout=10)
-                    if response.status_code == 200:
-                        res_json = response.json()
-                        api_status = res_json.get("status")
-                        if api_status in ["success", "paid", "SUCCESS", "PAID"]:
-                            status = "SUCCESS"
-                        elif api_status in ["failed", "expired", "FAILED", "EXPIRED"]:
-                            status = "FAILED"
-            except Exception as e:
-                print(f"Error checking payment via API: {e}")
+            # 1. First priority: Check directly with NBC Bakong Open API
+            bakong_status = await call_bakong_api_by_md5(transaction_id)
+            if bakong_status == "SUCCESS":
+                status = "SUCCESS"
+            else:
+                # 2. Second priority: Check via payment-system.dev check_md5 API
+                api_url = f"https://www.payment-system.dev/api/v1/?type=check_md5&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&md5={transaction_id}"
+                try:
+                    from curl_cffi.requests import AsyncSession
+                    async with AsyncSession() as session:
+                        response = await session.get(api_url, impersonate="chrome", timeout=10)
+                        if response.status_code == 200:
+                            res_json = response.json()
+                            api_status = res_json.get("status")
+                            if api_status in ["success", "paid", "SUCCESS", "PAID"]:
+                                status = "SUCCESS"
+                except Exception as e:
+                    print(f"Error checking payment via API: {e}")
         else:
             # Fallback to Bakong check by generating original khqr string
             price_map = {1: 1.00, 3: 2.00, 9: 5.00, 30: 9.99}
@@ -708,25 +707,6 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
                 )
             except Exception as e:
                 print(f"Failed to send success message: {e}")
-        elif status in ["FAILED", "EXPIRED"]:
-            if is_md5:
-                # Double check to prevent double failure message if processed concurrently
-                if not get_pending_payment(transaction_id):
-                    return status
-                delete_pending_payment(transaction_id)
-            active_payments.pop(telegram_id, None)
-            try:
-                await bot.delete_message(chat_id=telegram_id, message_id=message_id)
-            except Exception as e:
-                print(f"Failed to delete QR photo: {e}")
-            try:
-                await bot.send_message(
-                    chat_id=telegram_id,
-                    text=f"❌ **ការទូទាត់ប្រាក់បរាជ័យ!**\n\nស្ថានភាព៖ {status}\nសូមសាកល្បងម្តងទៀត ឬទាក់ទងមកកាន់ Support។",
-                    parse_mode="Markdown"
-                )
-            except Exception as e:
-                print(f"Failed to send failure message: {e}")
     finally:
         verifying_transactions.discard(transaction_id)
             
@@ -3263,8 +3243,10 @@ def main():
             except Exception as err:
                 print(f"Failed to adjust User ID {telegram_id}: {err}")
 
-        # List of manual premium upgrades to apply once (emptied to prevent automatic renewals on restarts)
-        manual_upgrades = []
+        # List of manual premium upgrades to apply once (only applied if not active/expired)
+        manual_upgrades = [
+            (1043240083, 30)
+        ]
         
         for uid, days in manual_upgrades:
             adjust_premium_once(uid, days)
