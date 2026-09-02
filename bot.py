@@ -2561,6 +2561,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                         qr_data = res_json["data"][0]
                         qr_payload = qr_data.get("qr")
                         txn_id = qr_data.get("md5") # We use md5 as the txn_id
+                        merchant_name = qr_data.get("merchant_name", "ចិន្តា តុលា")
+                        bill_number = qr_data.get("bill_number", txn_id)
+                        deeplink_url = qr_data.get("deeplink_by_qr")
                         if qr_payload:
                             qr_image_url = f"https://api.qrserver.com/v1/create-qr-code/?size=400x400&data={urllib.parse.quote(qr_payload)}"
                             print(f"Generated dynamic QR image URL for payment-system.dev MD5: {txn_id}")
@@ -2572,19 +2575,26 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             is_fallback = True
             txn_id = "TXN" + "".join(random.choices(string.ascii_uppercase + string.digits, k=10))
             qr_payload = "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
+            merchant_name = "Tola Chenda"
+            bill_number = txn_id
+            deeplink_url = None
         
         checkout_text = (
             f"💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium ({days} ថ្ងៃ)**\n\n"
+            f"👤 ឈ្មោះគណនី (Merchant)៖ `{merchant_name}`\n"
             f"💵 តម្លៃ៖ **${price:.2f} USD** (ប្រើប្រាស់បាន {days} ថ្ងៃ)\n"
+            f"🧾 លេខវិក្កយបត្រ (Invoice)៖ `{bill_number}`\n"
             f"🆔 លេខប្រតិបត្តិការ (Txn ID)៖ `{txn_id}`\n\n"
-            "👆 សូមស្កេនរូបភាព QR ខាងលើនេះដើម្បីបង់ប្រាក់ ៖"
+            "👆 សូមស្កេនរូបភាព QR ខាងលើ ឬចុចប៊ូតុង Bakong ខាងក្រោមដើម្បីបង់ប្រាក់ ៖"
         )
-        keyboard = [
-            [
-                InlineKeyboardButton(text="✅ ផ្ទៀងផ្ទាត់ (Verify)", callback_data=f"verify_payment:{txn_id}:{days}:{price}"),
-                InlineKeyboardButton(text="❌ បោះបង់ (Cancel)", callback_data="cancel_payment")
-            ]
-        ]
+        keyboard = []
+        if deeplink_url:
+            keyboard.append([InlineKeyboardButton(text="📲 បើកបង់ប្រាក់ក្នុង Bakong App", url=deeplink_url)])
+            
+        keyboard.append([
+            InlineKeyboardButton(text="✅ ផ្ទៀងផ្ទាត់ (Verify)", callback_data=f"verify_payment:{txn_id}:{days}:{price}"),
+            InlineKeyboardButton(text="❌ បោះបង់ (Cancel)", callback_data="cancel_payment")
+        ])
         reply_markup = InlineKeyboardMarkup(keyboard)
         
         # Render official styled KHQR red card template in memory
