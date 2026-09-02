@@ -3358,10 +3358,8 @@ def main():
             except Exception as err:
                 print(f"Failed to adjust User ID {telegram_id}: {err}")
 
-        # List of manual premium upgrades to apply once (only applied if not active/expired)
-        manual_upgrades = [
-            (1043240083, 30)
-        ]
+        # List of manual premium upgrades to apply once (emptied completely so no users auto-upgrade on startup)
+        manual_upgrades = []
         
         for uid, days in manual_upgrades:
             adjust_premium_once(uid, days)
