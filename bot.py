@@ -2886,6 +2886,22 @@ def inspect_user_endpoint(user_id: int):
     except Exception as e:
         return {"error": str(e)}
 
+@app.get("/activate-user")
+def activate_user_endpoint(user_id: int, days: int = 30):
+    try:
+        import sqlite3
+        import time
+        now = int(time.time())
+        add_user(user_id)
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + days * 86400, user_id))
+        conn.commit()
+        conn.close()
+        return {"success": True, "user_id": user_id, "days": days, "premium_until": now + days * 86400}
+    except Exception as e:
+        return {"error": str(e)}
+
 # Raw key debug endpoint removed after validation
 
 @app.get("/show-traceback")
