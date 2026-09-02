@@ -2581,20 +2581,16 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         
         checkout_text = (
             f"💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium ({days} ថ្ងៃ)**\n\n"
-            f"👤 ឈ្មោះគណនី (Merchant)៖ `{merchant_name}`\n"
             f"💵 តម្លៃ៖ **${price:.2f} USD** (ប្រើប្រាស់បាន {days} ថ្ងៃ)\n"
-            f"🧾 លេខវិក្កយបត្រ (Invoice)៖ `{bill_number}`\n"
-            f"🆔 លេខប្រតិបត្តិការ (Txn ID)៖ `{txn_id}`\n\n"
-            "👆 សូមស្កេនរូបភាព QR ខាងលើ ឬចុចប៊ូតុង Bakong ខាងក្រោមដើម្បីបង់ប្រាក់ ៖"
+            f"🆔 លេខប្រតិបត្តិការ (Txn ID)៖\n`{txn_id}`\n\n"
+            "👇 សូមស្កេនរូបភាព QR ខាងក្រោមដើម្បីបង់ប្រាក់ ៖"
         )
-        keyboard = []
-        if deeplink_url:
-            keyboard.append([InlineKeyboardButton(text="📲 បើកបង់ប្រាក់ក្នុង Bakong App", url=deeplink_url)])
-            
-        keyboard.append([
-            InlineKeyboardButton(text="✅ ផ្ទៀងផ្ទាត់ (Verify)", callback_data=f"verify_payment:{txn_id}:{days}:{price}"),
-            InlineKeyboardButton(text="❌ បោះបង់ (Cancel)", callback_data="cancel_payment")
-        ])
+        keyboard = [
+            [
+                InlineKeyboardButton(text="✅ ផ្ទៀងផ្ទាត់ (Verify)", callback_data=f"verify_payment:{txn_id}:{days}:{price}"),
+                InlineKeyboardButton(text="❌ បោះបង់ (Cancel)", callback_data="cancel_payment")
+            ]
+        ]
         reply_markup = InlineKeyboardMarkup(keyboard)
         
         # Render official styled KHQR red card template in memory
