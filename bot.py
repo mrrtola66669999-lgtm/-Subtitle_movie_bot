@@ -2673,25 +2673,25 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             # Spawn asyncio task to auto-delete after 20 minutes (1200 seconds)
             async def auto_delete_qr():
                 await asyncio.sleep(1200)
-            if active_payments.get(user_id) and active_payments[user_id]["txn_id"] == txn_id:
-                active_payments.pop(user_id, None)
-                if len(txn_id) == 32:
-                    delete_pending_payment(txn_id)
-                try:
-                    await context.bot.delete_message(chat_id=user_id, message_id=checkout_msg.message_id)
-                except Exception as e:
-                    print(f"Auto-delete failed to delete QR photo: {e}")
-                try:
-                    await context.bot.send_message(
-                        chat_id=user_id,
-                        text="⏳ **ការទូទាត់ប្រាក់បានហួសកំណត់ (Expired)!**\n\nរយៈពេល ២០ នាទីសម្រាប់ការបង់ប្រាក់បានបញ្ចប់។ ប្រសិនបើចង់ទិញគម្រោង Premium ម្តងទៀត សូមប្រើប្រាស់ Command /start ឡើងវិញបាទ។",
-                        parse_mode="Markdown"
-                    )
-                except Exception as e:
-                    print(f"Auto-delete failed to send expired notice: {e}")
-                    
-        asyncio.create_task(auto_delete_qr())
-        return
+                if active_payments.get(user_id) and active_payments[user_id]["txn_id"] == txn_id:
+                    active_payments.pop(user_id, None)
+                    if len(txn_id) == 32:
+                        delete_pending_payment(txn_id)
+                    try:
+                        await context.bot.delete_message(chat_id=user_id, message_id=checkout_msg.message_id)
+                    except Exception as e:
+                        print(f"Auto-delete failed to delete QR photo: {e}")
+                    try:
+                        await context.bot.send_message(
+                            chat_id=user_id,
+                            text="⏳ **ការទូទាត់ប្រាក់បានហួសកំណត់ (Expired)!**\n\nរយៈពេល ២០ នាទីសម្រាប់ការបង់ប្រាក់បានបញ្ចប់។ ប្រសិនបើចង់ទិញគម្រោង Premium ម្តងទៀត សូមប្រើប្រាស់ Command /start ឡើងវិញបាទ។",
+                            parse_mode="Markdown"
+                        )
+                    except Exception as e:
+                        print(f"Auto-delete failed to send expired notice: {e}")
+                        
+            asyncio.create_task(auto_delete_qr())
+            return
 
     elif data.startswith("verify_payment:"):
         parts = data.split(":")
