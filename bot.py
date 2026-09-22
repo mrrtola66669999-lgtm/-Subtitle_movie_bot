@@ -2039,30 +2039,22 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             update_user_quota(user_id, 0, current_date)
             
         custom_key = db_user.get("custom_api_key")
-        
-        # Enforce quota check
-        if usage_count >= 7 and not (custom_key and custom_key.strip()):
+        if not (custom_key and custom_key.strip()):
             await query.message.reply_text(
-                "⚠️ **បងបានប្រើប្រាស់អស់កូតា ៧ ដងសម្រាប់ថ្ងៃនេះហើយ!**\n\n"
-                "👉 សូមបងកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈបញ្ជា៖ `/setkey <API_KEY_របស់បង>` ដើម្បីបន្តប្រើប្រាស់បន្ថែមភ្លាមៗ។",
-                parse_mode="Markdown"
+                "⚠️ **សូមកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងជាមុនសិន!**\n\n"
+                "ដើម្បីឱ្យប្រព័ន្ធ AI ដំណើរការបកប្រែ Subtitle SRT សូមបងកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈបញ្ជា ៖\n"
+                "👉 `/setkey <API_KEY_របស់បង>`\n"
+                "*(ឬគ្រាន់តែ Copy API Key នោះផ្ញើចូលក្នុង Chat នេះផ្ទាល់)*\n\n"
+                "💡 **របៀបយក API Key ដោយឥតគិតថ្លៃ (Free ១០០%) ៖**\n"
+                "1. ចូលទៅកាន់ 👉 [Google AI Studio](https://aistudio.google.com/)\n"
+                "2. ចុច **«Get API key»** រួចចុច **«Create API key»**\n"
+                "3. Copy Key នោះរួចផ្ញើមកកាន់ Bot នេះបាទ។",
+                parse_mode="Markdown",
+                disable_web_page_preview=True
             )
             return
-            
-        admin_primary = os.getenv("GEMINI_API_KEY")
-        keys_to_try = []
-        if is_user_premium(user_id) or usage_count < 7:
-            if admin_primary and admin_primary.strip():
-                keys_to_try.append((admin_primary.strip(), True))
-            if custom_key and custom_key.strip():
-                keys_to_try.append((custom_key.strip(), False))
-        else:
-            if custom_key and custom_key.strip():
-                keys_to_try.append((custom_key.strip(), False))
-                
-        if not keys_to_try:
-            await query.message.reply_text("❌ មិនមាន API Key សម្រាប់ដំណើរការបកប្រែឡើយបាទ។")
-            return
+
+        keys_to_try = [(custom_key.strip(), False)]
             
         try:
             # Perform translation
@@ -2244,36 +2236,22 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             update_user_quota(user_id, 0, current_date)
             
         custom_key = db_user.get("custom_api_key")
-        
-        # Enforce quota check (max 7 times per user per day including Admin)
-        if usage_count >= 7 and not (custom_key and custom_key.strip()):
+        if not (custom_key and custom_key.strip()):
             await query.message.reply_text(
-                "⚠️ **បងបានប្រើប្រាស់អស់កូតា ៧ ដងសម្រាប់ថ្ងៃនេះហើយ!**\n\n"
-                "👉 បងអាចកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈបញ្ជា៖ `/setkey <API_KEY_របស់បង>` ដើម្បីបន្តប្រើប្រាស់បន្ថែមភ្លាមៗ។\n"
-                "*(ចំណាំ៖ កូតាឥតគិតថ្លៃ ៧ ដងរបស់បង នឹងបើកជូនឡើងវិញនៅថ្ងៃស្អែកបាទ)*\n\n"
-                "💡 *បញ្ជាក់៖* បងអាចបង្កើត API Key ថ្មីមួយដោយ**ឥតគិតថ្លៃ ១០០%** ក្នុងរយៈពេលតែ ១ នាទីតាមរយៈគេហទំព័រ [Google AI Studio](https://aistudio.google.com/) បាទ។",
+                "⚠️ **សូមកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងជាមុនសិន!**\n\n"
+                "ដើម្បីឱ្យប្រព័ន្ធ AI ដំណើរការស្តាប់សំឡេង បកប្រែ និងបង្កើត File SRT សូមបងកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងតាមរយៈបញ្ជា ៖\n"
+                "👉 `/setkey <API_KEY_របស់បង>`\n"
+                "*(ឬគ្រាន់តែ Copy API Key នោះផ្ញើចូលក្នុង Chat នេះផ្ទាល់)*\n\n"
+                "💡 **របៀបយក API Key ដោយឥតគិតថ្លៃ (Free ១០០%) ៖**\n"
+                "1. ចូលទៅកាន់ 👉 [Google AI Studio](https://aistudio.google.com/)\n"
+                "2. ចុច **«Get API key»** រួចចុច **«Create API key»**\n"
+                "3. Copy Key នោះរួចផ្ញើមកកាន់ Bot នេះបាទ។",
                 parse_mode="Markdown",
                 disable_web_page_preview=True
             )
             return
             
-        admin_primary = os.getenv("GEMINI_API_KEY")
-        keys_to_try = []
-        if is_user_premium(user_id) or usage_count < 7:
-            if admin_primary and admin_primary.strip():
-                keys_to_try.append((admin_primary.strip(), True))
-            if custom_key and custom_key.strip():
-                keys_to_try.append((custom_key.strip(), False))
-        else:
-            if custom_key and custom_key.strip():
-                keys_to_try.append((custom_key.strip(), False))
-            
-        if not keys_to_try:
-            await query.message.reply_text(
-                "⚠️ **មិនអាចបង្កើត SRT បានទេ៖** គ្មាន API Key ប្រើប្រាស់ឡើយបាទ។",
-                parse_mode="Markdown"
-            )
-            return
+        keys_to_try = [(custom_key.strip(), False)]
                 
         original_mp3_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_bgm.mp3")
         if not os.path.exists(original_mp3_path):
@@ -3184,9 +3162,8 @@ async def quota_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"📊 **ព័ត៌មានគណនី និងកូតារបស់បង ៖**\n\n"
         f"⭐ ស្ថានភាពគណនី ៖ {premium_text}\n"
         f"📅 ថ្ងៃនេះ ៖ `{current_date}`\n"
-        f"🔄 កូតាប្រើប្រាស់ ៖ `{usage_count} / 7 ដង`\n"
         f"🔑 API Key ផ្ទាល់ខ្លួន ៖ `{has_custom}`\n\n"
-        f"💡 *បញ្ជាក់* ៖ ប្រសិនបើបងប្រើប្រាស់អស់ ៧ ដងហើយ បងត្រូវកំណត់ API Key ផ្ទាល់ខ្លួនតាមរយៈ `/setkey <API_KEY>` ទើបអាចបន្តប្រើប្រាស់បានបាទ។",
+        f"💡 *បញ្ជាក់* ៖ រាល់ការបកប្រែ និងបង្កើត File SRT គឺដំណើរការដោយប្រើប្រាស់ API Key ផ្ទាល់ខ្លួនរបស់បង (កំណត់តាមរយៈ `/setkey <API_KEY>` ឬគ្រាន់តែ Copy API Key បិទភ្ជាប់ក្នុង Chat នេះផ្ទាល់) បាទ។",
         parse_mode="Markdown"
     )
 
