@@ -2054,7 +2054,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         if is_user_premium(user_id) or usage_count < 7:
             if admin_primary and admin_primary.strip():
                 keys_to_try.append((admin_primary.strip(), True))
-            elif custom_key and custom_key.strip():
+            if custom_key and custom_key.strip():
                 keys_to_try.append((custom_key.strip(), False))
         else:
             if custom_key and custom_key.strip():
@@ -2262,7 +2262,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         if is_user_premium(user_id) or usage_count < 7:
             if admin_primary and admin_primary.strip():
                 keys_to_try.append((admin_primary.strip(), True))
-            elif custom_key and custom_key.strip():
+            if custom_key and custom_key.strip():
                 keys_to_try.append((custom_key.strip(), False))
         else:
             if custom_key and custom_key.strip():
