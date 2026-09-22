@@ -2565,19 +2565,22 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         
         # 1. Generate dynamic QR using Payment System API
         api_url = f"https://www.payment-system.dev/api/v1/?type=generate_qr&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&amount={price:.2f}"
+        qr_payload = None
         qr_image_url = None
         txn_id = None
+        merchant_name = "ចិន្តា តុលា"
+        bill_number = None
+        deeplink_url = None
         is_fallback = False
         
         try:
             from curl_cffi.requests import AsyncSession
             async with AsyncSession() as session:
-                # Use a tighter timeout of 5 seconds for the API call
-                response = await session.get(api_url, impersonate="chrome", timeout=5)
+                # Use a timeout of 10 seconds for the API call
+                response = await session.get(api_url, impersonate="chrome", timeout=10)
                 print(f"Payment API response status: {response.status_code}")
                 if response.status_code in [200, 201]:
                     res_json = response.json()
-                    print(f"Payment API JSON response: {res_json}")
                     if res_json.get("status") == "success" and res_json.get("data"):
                         qr_data = res_json["data"][0]
                         qr_payload = qr_data.get("qr")
@@ -2585,9 +2588,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                         merchant_name = qr_data.get("merchant_name", "ចិន្តា តុលា")
                         bill_number = qr_data.get("bill_number", txn_id)
                         deeplink_url = qr_data.get("deeplink_by_qr")
-                        if qr_payload:
-                            qr_image_url = f"https://api.qrserver.com/v1/create-qr-code/?size=400x400&data={urllib.parse.quote(qr_payload)}"
-                            print(f"Generated dynamic QR image URL for payment-system.dev MD5: {txn_id}")
+                        print(f"Generated dynamic QR from payment-system.dev for MD5: {txn_id}")
         except Exception as e:
             print(f"Failed to generate dynamic QR from payment system API: {e}")
             
@@ -2625,6 +2626,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         try: await query.message.delete()
         except Exception: pass
         
+        checkout_msg = None
         try:
             if qr_card_bytes:
                 import io
@@ -2647,21 +2649,30 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 )
         except Exception as send_err:
             print(f"Failed to send checkout photo message: {send_err}")
+            try:
+                await query.edit_message_text(
+                    f"⚠️ មិនអាចផ្ញើរូបភាព QR បានទេ៖ {send_err}\nសូមព្យាយាមចុចម្តងទៀត។",
+                    parse_mode="Markdown"
+                )
+            except Exception:
+                pass
+            return
         
         # Save checkout metadata in active payments
-        active_payments[user_id] = {
-            "txn_id": txn_id,
-            "message_id": checkout_msg.message_id,
-            "days": days
-        }
-        
-        # Store in SQLite database pending_payments if it is dynamic (txn_id is MD5)
-        if len(txn_id) == 32:
-            add_pending_payment(txn_id, user_id, checkout_msg.message_id, days)
-        
-        # Spawn asyncio task to auto-delete after 20 minutes (1200 seconds)
-        async def auto_delete_qr():
-            await asyncio.sleep(1200)
+        if checkout_msg:
+            active_payments[user_id] = {
+                "txn_id": txn_id,
+                "message_id": checkout_msg.message_id,
+                "days": days
+            }
+            
+            # Store in SQLite database pending_payments if it is dynamic (txn_id is MD5)
+            if len(txn_id) == 32:
+                add_pending_payment(txn_id, user_id, checkout_msg.message_id, days)
+            
+            # Spawn asyncio task to auto-delete after 20 minutes (1200 seconds)
+            async def auto_delete_qr():
+                await asyncio.sleep(1200)
             if active_payments.get(user_id) and active_payments[user_id]["txn_id"] == txn_id:
                 active_payments.pop(user_id, None)
                 if len(txn_id) == 32:
