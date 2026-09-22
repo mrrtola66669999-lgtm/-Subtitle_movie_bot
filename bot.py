@@ -1331,9 +1331,10 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
     file_size = os.path.getsize(mp3_path)
     clean_key = api_key.strip().strip('"').strip("' ")
     
-    # 1. Start Resumable Upload
-    start_url = f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={clean_key}"
+    # 1. Start Resumable Upload with standard X-goog-api-key header
+    start_url = "https://generativelanguage.googleapis.com/upload/v1beta/files"
     start_headers = {
+        "X-goog-api-key": clean_key,
         "X-Goog-Upload-Protocol": "resumable",
         "X-Goog-Upload-Command": "start",
         "X-Goog-Upload-Header-Content-Length": str(file_size),
@@ -1359,6 +1360,7 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             file_bytes = f.read()
             
         upload_headers = {
+            "X-goog-api-key": clean_key,
             "Content-Length": str(file_size),
             "X-Goog-Upload-Offset": "0",
             "X-Goog-Upload-Command": "upload, finalize"
@@ -1374,11 +1376,11 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             
         try:
             # 3. Poll File State until ACTIVE
-            get_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={clean_key}"
+            get_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}"
             print("Waiting for audio processing to become ACTIVE...")
             timeout_poll = aiohttp.ClientTimeout(total=20)
             for attempt in range(45):
-                async with session.get(get_url, timeout=timeout_poll) as resp:
+                async with session.get(get_url, headers={"X-goog-api-key": clean_key}, timeout=timeout_poll) as resp:
                     if resp.status == 200:
                         status_json = json.loads(await resp.text())
                         state = status_json.get("state")
@@ -1392,8 +1394,8 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
                 await asyncio.sleep(2)
                 
             # 4. Generate Content (transcribe and translate to Khmer SRT)
-            # Use gemini-2.5-flash for maximum reliability and speed
-            generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={clean_key}"
+            # Use gemini-flash-latest with header for universal compatibility (AQ and AIzaSy keys)
+            generate_url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
             prompt = (
                 "You are an expert audio subtitler, translator, and voice gender classifier.\n"
                 "Please listen to the attached audio file (which contains Chinese dialogue).\n"
@@ -1430,7 +1432,10 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
                 ]
             }
             
-            headers = {"Content-Type": "application/json"}
+            headers = {
+                "X-goog-api-key": clean_key,
+                "Content-Type": "application/json"
+            }
             print("Requesting transcription & translation via REST...")
             
             timeout_gen = aiohttp.ClientTimeout(total=90)
@@ -1449,23 +1454,8 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
                         success = True
                         break
                     elif resp.status == 503 and attempt < (max_attempts - 1):
-                        print(f"Gemini 2.5 returned 503 (High Demand). Retrying in {sleep_time} seconds... (Attempt {attempt+1}/{max_attempts})")
+                        print(f"Gemini returned 503 (High Demand). Retrying in {sleep_time} seconds... (Attempt {attempt+1}/{max_attempts})")
                         await asyncio.sleep(sleep_time)
-            
-            # Fallback to gemini-flash-latest if gemini-2.5-flash keeps failing with 503
-            if not success:
-                fallback_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={clean_key}"
-                print("Falling back to gemini-flash-latest...")
-                fallback_attempts = 3 if is_admin else 2
-                for attempt in range(fallback_attempts):
-                    async with session.post(fallback_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
-                        gen_text = await resp.text()
-                        if resp.status == 200:
-                            success = True
-                            break
-                        elif resp.status == 503 and attempt < (fallback_attempts - 1):
-                            print(f"Gemini latest returned 503. Retrying in {sleep_time} seconds... (Attempt {attempt+1}/{fallback_attempts})")
-                            await asyncio.sleep(sleep_time)
                             
             if not success:
                 raise Exception(f"Content generation failed after retries: {gen_text}")
@@ -1485,10 +1475,10 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
                 
         finally:
             # 5. Delete file to clean up
-            delete_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={clean_key}"
+            delete_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}"
             try:
                 print("Cleaning up file from Gemini API storage via REST...")
-                async with session.delete(delete_url, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                async with session.delete(delete_url, headers={"X-goog-api-key": clean_key}, timeout=aiohttp.ClientTimeout(total=15)) as resp:
                     pass
             except Exception as e:
                 print(f"Failed to delete file from Gemini storage: {e}")
@@ -1528,7 +1518,7 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
     
     clean_key = api_key.strip().strip('"').strip("' ")
     
-    generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key={clean_key}"
+    generate_url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
     
     prompt = (
         "You are an expert subtitle translator.\n"
@@ -1551,7 +1541,10 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
         ]
     }
     
-    headers = {"Content-Type": "application/json"}
+    headers = {
+        "X-goog-api-key": clean_key,
+        "Content-Type": "application/json"
+    }
     timeout_gen = aiohttp.ClientTimeout(total=90)
     
     max_attempts = 2 if is_admin else 1
@@ -1569,18 +1562,6 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
                     break
                 elif resp.status == 503 and attempt < (max_attempts - 1):
                     await asyncio.sleep(sleep_time)
-        
-        if not success:
-            fallback_url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={clean_key}"
-            fallback_attempts = 2 if is_admin else 1
-            for attempt in range(fallback_attempts):
-                async with session.post(fallback_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
-                    gen_text = await resp.text()
-                    if resp.status == 200:
-                        success = True
-                        break
-                    elif resp.status == 503 and attempt < (fallback_attempts - 1):
-                        await asyncio.sleep(sleep_time)
                         
     if not success:
         raise Exception(f"Translation failed: {gen_text}")
