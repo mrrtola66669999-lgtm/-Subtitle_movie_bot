@@ -2069,29 +2069,15 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             return
             
         admin_primary = os.getenv("GEMINI_API_KEY")
-        backup_pool = []
-        admin_pool_str = os.getenv("GEMINI_API_KEY_POOL")
-        if admin_pool_str:
-            for k in admin_pool_str.split(","):
-                k_clean = k.strip()
-                if k_clean and k_clean != admin_primary:
-                    backup_pool.append(k_clean)
-                    
-        selected_backups = random.sample(backup_pool, min(2, len(backup_pool))) if backup_pool else []
-        
         keys_to_try = []
-        if usage_count < 7:
+        if is_user_premium(user_id) or usage_count < 7:
             if admin_primary and admin_primary.strip():
                 keys_to_try.append((admin_primary.strip(), True))
-            if custom_key and custom_key.strip():
+            elif custom_key and custom_key.strip():
                 keys_to_try.append((custom_key.strip(), False))
-            for k in selected_backups:
-                keys_to_try.append((k, False))
         else:
             if custom_key and custom_key.strip():
                 keys_to_try.append((custom_key.strip(), False))
-            for k in selected_backups:
-                keys_to_try.append((k, False))
                 
         if not keys_to_try:
             await query.message.reply_text("❌ មិនមាន API Key សម្រាប់ដំណើរការបកប្រែឡើយបាទ។")
@@ -2290,38 +2276,16 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             )
             return
             
-        # Get primary admin key (the main paid key)
         admin_primary = os.getenv("GEMINI_API_KEY")
-        
-        # Get backup pool keys
-        backup_pool = []
-        admin_pool_str = os.getenv("GEMINI_API_KEY_POOL")
-        if admin_pool_str:
-            for k in admin_pool_str.split(","):
-                k_clean = k.strip()
-                if k_clean and k_clean != admin_primary:
-                    backup_pool.append(k_clean)
-                    
-        # Select at most 2 random backup keys from the pool to load-balance traffic
-        # and prevent extremely long wait times at 99% if all keys are rate-limited or congested.
-        selected_backups = random.sample(backup_pool, min(2, len(backup_pool))) if backup_pool else []
-
-        # Build the prioritized list of keys to try:
-        # If under 7 uses -> Try admin's primary key first!
-        # Otherwise -> Try custom key first, fallback to backup pool.
         keys_to_try = []
-        if usage_count < 7:
+        if is_user_premium(user_id) or usage_count < 7:
             if admin_primary and admin_primary.strip():
                 keys_to_try.append((admin_primary.strip(), True))
-            if custom_key and custom_key.strip():
+            elif custom_key and custom_key.strip():
                 keys_to_try.append((custom_key.strip(), False))
-            for k in selected_backups:
-                keys_to_try.append((k, False))
         else:
             if custom_key and custom_key.strip():
                 keys_to_try.append((custom_key.strip(), False))
-            for k in selected_backups:
-                keys_to_try.append((k, False))
             
         if not keys_to_try:
             await query.message.reply_text(
