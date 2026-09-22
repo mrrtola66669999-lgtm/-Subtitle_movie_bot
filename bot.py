@@ -1343,9 +1343,9 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
     }
     metadata = {"file": {"display_name": "audio_dialogue"}}
     
-    # Configure precise connection and read timeouts to prevent hanging indefinitely
-    timeout_start = aiohttp.ClientTimeout(total=30)
-    timeout_upload = aiohttp.ClientTimeout(total=90)
+    # Configure connection and read timeouts for long audio files (up to 10 minutes)
+    timeout_start = aiohttp.ClientTimeout(total=45)
+    timeout_upload = aiohttp.ClientTimeout(total=180)
     
     async with aiohttp.ClientSession() as session:
         print(f"Starting REST upload for {mp3_path}...")
@@ -1378,7 +1378,7 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             # 3. Poll File State until ACTIVE
             get_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}"
             print("Waiting for audio processing to become ACTIVE...")
-            timeout_poll = aiohttp.ClientTimeout(total=20)
+            timeout_poll = aiohttp.ClientTimeout(total=30)
             for attempt in range(45):
                 async with session.get(get_url, headers={"X-goog-api-key": clean_key}, timeout=timeout_poll) as resp:
                     if resp.status == 200:
@@ -1438,7 +1438,8 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             }
             print("Requesting transcription & translation via REST...")
             
-            timeout_gen = aiohttp.ClientTimeout(total=90)
+            # Allow up to 300 seconds (5 minutes) for long audio (8-10 mins)
+            timeout_gen = aiohttp.ClientTimeout(total=300, sock_read=300)
             
             # Configure retry parameters based on whether this is the admin paid key
             max_attempts = 3 if is_admin else 2
@@ -1545,7 +1546,7 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
         "X-goog-api-key": clean_key,
         "Content-Type": "application/json"
     }
-    timeout_gen = aiohttp.ClientTimeout(total=90)
+    timeout_gen = aiohttp.ClientTimeout(total=180, sock_read=180)
     
     max_attempts = 2 if is_admin else 1
     sleep_time = 1.5 if is_admin else 0
