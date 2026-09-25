@@ -1438,25 +1438,33 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             }
             print("Requesting transcription & translation via REST...")
             
-            # Allow up to 300 seconds (5 minutes) for long audio (8-10 mins)
-            timeout_gen = aiohttp.ClientTimeout(total=300, sock_read=300)
+            # Resilient models list to bypass temporary 503 high demand spikes
+            models_to_try = [
+                "gemini-3.5-flash",
+                "gemini-3.7-flash",
+                "gemini-flash-lite-latest",
+                "gemini-3.5-flash-lite",
+                "gemini-flash-latest"
+            ]
             
-            # Configure retry parameters based on whether this is the admin paid key
-            max_attempts = 3 if is_admin else 2
-            sleep_time = 3.0 if is_admin else 2.0
-            
-            # Retry loop for 503 temporary demand spikes
             gen_text = ""
             success = False
-            for attempt in range(max_attempts):
-                async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
-                    gen_text = await resp.text()
-                    if resp.status == 200:
-                        success = True
-                        break
-                    elif resp.status == 503 and attempt < (max_attempts - 1):
-                        print(f"Gemini returned 503 (High Demand). Retrying in {sleep_time} seconds... (Attempt {attempt+1}/{max_attempts})")
-                        await asyncio.sleep(sleep_time)
+            for model_name in models_to_try:
+                generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+                print(f"Requesting transcription via REST with model {model_name}...")
+                try:
+                    async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
+                        gen_text = await resp.text()
+                        if resp.status == 200:
+                            success = True
+                            print(f"Transcription SUCCESS with model {model_name}")
+                            break
+                        elif resp.status in [503, 429, 404]:
+                            print(f"Model {model_name} returned status {resp.status}. Trying next available model...")
+                            continue
+                except Exception as post_err:
+                    print(f"Model {model_name} request error: {post_err}")
+                    continue
                             
             if not success:
                 raise Exception(f"Content generation failed after retries: {gen_text}")
@@ -1548,21 +1556,34 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
     }
     timeout_gen = aiohttp.ClientTimeout(total=180, sock_read=180)
     
-    max_attempts = 2 if is_admin else 1
-    sleep_time = 1.5 if is_admin else 0
+    models_to_try = [
+        "gemini-3.5-flash",
+        "gemini-3.7-flash",
+        "gemini-flash-lite-latest",
+        "gemini-3.5-flash-lite",
+        "gemini-flash-latest"
+    ]
     
     gen_text = ""
     success = False
     
     async with aiohttp.ClientSession() as session:
-        for attempt in range(max_attempts):
-            async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
-                gen_text = await resp.text()
-                if resp.status == 200:
-                    success = True
-                    break
-                elif resp.status == 503 and attempt < (max_attempts - 1):
-                    await asyncio.sleep(sleep_time)
+        for model_name in models_to_try:
+            generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+            print(f"Requesting translation via REST with model {model_name}...")
+            try:
+                async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
+                    gen_text = await resp.text()
+                    if resp.status == 200:
+                        success = True
+                        print(f"Translation SUCCESS with model {model_name}")
+                        break
+                    elif resp.status in [503, 429, 404]:
+                        print(f"Model {model_name} returned status {resp.status}. Trying next available model...")
+                        continue
+            except Exception as post_err:
+                print(f"Model {model_name} request error: {post_err}")
+                continue
                         
     if not success:
         raise Exception(f"Translation failed: {gen_text}")
