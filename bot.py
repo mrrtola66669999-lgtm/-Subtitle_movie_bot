@@ -1459,13 +1459,12 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             
             timeout_gen = aiohttp.ClientTimeout(total=60, sock_read=60)
             
-            # Resilient models list: prioritize gemini-3.6-flash and ultra-fast flash-lite fallbacks
+            # Resilient models list: prioritize ultra-reliable, high-quota flash-lite models
             models_to_try = [
-                "gemini-3.6-flash",
-                "gemini-flash-lite-latest",
                 "gemini-3.5-flash-lite",
+                "gemini-flash-lite-latest",
                 "gemini-3.1-flash-lite",
-                "gemini-3.8-flash",
+                "gemini-3.6-flash",
                 "gemini-3.5-flash",
                 "gemini-flash-latest"
             ]
@@ -1475,29 +1474,19 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             for model_name in models_to_try:
                 generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
                 print(f"Requesting transcription via REST with model {model_name}...")
-                max_attempts = 2 if model_name in ["gemini-3.6-flash", "gemini-3.8-flash"] else 1
-                for attempt in range(max_attempts):
-                    try:
-                        async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
-                            gen_text = await resp.text()
-                            if resp.status == 200:
-                                success = True
-                                print(f"Transcription SUCCESS with model {model_name}")
-                                break
-                            elif resp.status in [503, 429]:
-                                print(f"Model {model_name} (attempt {attempt+1}) returned status {resp.status}.")
-                                if attempt < max_attempts - 1:
-                                    await asyncio.sleep(2)
-                                    continue
-                            elif resp.status == 404:
-                                break
-                    except Exception as post_err:
-                        print(f"Model {model_name} request error: {post_err}")
-                        if attempt < max_attempts - 1:
-                            await asyncio.sleep(2)
+                try:
+                    async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
+                        gen_text = await resp.text()
+                        if resp.status == 200:
+                            success = True
+                            print(f"Transcription SUCCESS with model {model_name}")
+                            break
+                        elif resp.status in [503, 429, 404]:
+                            print(f"Model {model_name} returned status {resp.status}. Trying next available model...")
                             continue
-                if success:
-                    break
+                except Exception as post_err:
+                    print(f"Model {model_name} request error: {post_err}")
+                    continue
                             
             if not success:
                 raise Exception(f"Content generation failed after retries: {gen_text}")
@@ -1598,11 +1587,10 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
     timeout_gen = aiohttp.ClientTimeout(total=60, sock_read=60)
     
     models_to_try = [
-        "gemini-3.6-flash",
-        "gemini-flash-lite-latest",
         "gemini-3.5-flash-lite",
+        "gemini-flash-lite-latest",
         "gemini-3.1-flash-lite",
-        "gemini-3.8-flash",
+        "gemini-3.6-flash",
         "gemini-3.5-flash",
         "gemini-flash-latest"
     ]
@@ -1614,29 +1602,19 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
         for model_name in models_to_try:
             generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
             print(f"Requesting translation via REST with model {model_name}...")
-            max_attempts = 2 if model_name == "gemini-3.6-flash" else 1
-            for attempt in range(max_attempts):
-                try:
-                    async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
-                        gen_text = await resp.text()
-                        if resp.status == 200:
-                            success = True
-                            print(f"Translation SUCCESS with model {model_name}")
-                            break
-                        elif resp.status in [503, 429]:
-                            print(f"Model {model_name} (attempt {attempt+1}) returned status {resp.status}.")
-                            if attempt < max_attempts - 1:
-                                await asyncio.sleep(2)
-                                continue
-                        elif resp.status == 404:
-                            break
-                except Exception as post_err:
-                    print(f"Model {model_name} request error: {post_err}")
-                    if attempt < max_attempts - 1:
-                        await asyncio.sleep(2)
+            try:
+                async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
+                    gen_text = await resp.text()
+                    if resp.status == 200:
+                        success = True
+                        print(f"Translation SUCCESS with model {model_name}")
+                        break
+                    elif resp.status in [503, 429, 404]:
+                        print(f"Model {model_name} returned status {resp.status}. Trying next available model...")
                         continue
-            if success:
-                break
+            except Exception as post_err:
+                print(f"Model {model_name} request error: {post_err}")
+                continue
                         
     if not success:
         raise Exception(f"Translation failed: {gen_text}")
