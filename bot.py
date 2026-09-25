@@ -1327,8 +1327,28 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
     import aiohttp
     import json
     import asyncio
+    import subprocess
     
-    file_size = os.path.getsize(mp3_path)
+    # Optimize audio to 16kHz Mono 32k for ultra-fast upload & 5x lower memory on Gemini servers
+    upload_path = mp3_path
+    temp_opt_path = mp3_path.replace(".mp3", "_gemini_speech_opt.mp3")
+    try:
+        cmd = [
+            "ffmpeg", "-y", "-threads", "1",
+            "-i", mp3_path,
+            "-ac", "1",
+            "-ar", "16000",
+            "-b:a", "32k",
+            temp_opt_path
+        ]
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        if res.returncode == 0 and os.path.exists(temp_opt_path) and os.path.getsize(temp_opt_path) > 0:
+            upload_path = temp_opt_path
+            print(f"Speech audio optimization complete: {os.path.getsize(mp3_path)} -> {os.path.getsize(temp_opt_path)} bytes")
+    except Exception as opt_e:
+        print(f"Audio optimization warning: {opt_e}")
+    
+    file_size = os.path.getsize(upload_path)
     clean_key = api_key.strip().strip('"').strip("' ")
     
     # 1. Start Resumable Upload with standard X-goog-api-key header
@@ -1347,34 +1367,35 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
     timeout_start = aiohttp.ClientTimeout(total=45)
     timeout_upload = aiohttp.ClientTimeout(total=180)
     
-    async with aiohttp.ClientSession() as session:
-        print(f"Starting REST upload for {mp3_path}...")
-        async with session.post(start_url, headers=start_headers, json=metadata, timeout=timeout_start) as resp:
-            if resp.status != 200:
-                err_text = await resp.text()
-                raise Exception(f"Failed to start upload (Status {resp.status}): {err_text}")
-            upload_url = resp.headers.get("x-goog-upload-url")
-            
-        # 2. Upload File Bytes
-        with open(mp3_path, 'rb') as f:
-            file_bytes = f.read()
-            
-        upload_headers = {
-            "X-goog-api-key": clean_key,
-            "Content-Length": str(file_size),
-            "X-Goog-Upload-Offset": "0",
-            "X-Goog-Upload-Command": "upload, finalize"
-        }
-        print("Uploading bytes via REST...")
-        async with session.post(upload_url, headers=upload_headers, data=file_bytes, timeout=timeout_upload) as resp:
-            if resp.status not in (200, 201):
-                err_text = await resp.text()
-                raise Exception(f"Failed to upload bytes (Status {resp.status}): {err_text}")
-            res_json = json.loads(await resp.text())
-            file_uri = res_json["file"]["uri"]
-            file_name = res_json["file"]["name"]
-            
-        try:
+    file_name = None
+    try:
+        async with aiohttp.ClientSession() as session:
+            print(f"Starting REST upload for {upload_path}...")
+            async with session.post(start_url, headers=start_headers, json=metadata, timeout=timeout_start) as resp:
+                if resp.status != 200:
+                    err_text = await resp.text()
+                    raise Exception(f"Failed to start upload (Status {resp.status}): {err_text}")
+                upload_url = resp.headers.get("x-goog-upload-url")
+                
+            # 2. Upload File Bytes
+            with open(upload_path, 'rb') as f:
+                file_bytes = f.read()
+                
+            upload_headers = {
+                "X-goog-api-key": clean_key,
+                "Content-Length": str(file_size),
+                "X-Goog-Upload-Offset": "0",
+                "X-Goog-Upload-Command": "upload, finalize"
+            }
+            print("Uploading bytes via REST...")
+            async with session.post(upload_url, headers=upload_headers, data=file_bytes, timeout=timeout_upload) as resp:
+                if resp.status not in (200, 201):
+                    err_text = await resp.text()
+                    raise Exception(f"Failed to upload bytes (Status {resp.status}): {err_text}")
+                res_json = json.loads(await resp.text())
+                file_uri = res_json["file"]["uri"]
+                file_name = res_json["file"]["name"]
+                
             # 3. Poll File State until ACTIVE
             get_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}"
             print("Waiting for audio processing to become ACTIVE...")
@@ -1394,8 +1415,6 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
                 await asyncio.sleep(2)
                 
             # 4. Generate Content (transcribe and translate to Khmer SRT)
-            # Use gemini-flash-latest with header for universal compatibility (AQ and AIzaSy keys)
-            generate_url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
             prompt = (
                 "You are an expert audio subtitler, translator, and voice gender classifier.\n"
                 "Please listen to the attached audio file (which contains Chinese dialogue).\n"
@@ -1443,6 +1462,7 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             # Resilient models list to prioritize gemini-3.6-flash and bypass temporary 503 high demand spikes
             models_to_try = [
                 "gemini-3.6-flash",
+                "gemini-3.8-flash",
                 "gemini-3.5-flash",
                 "gemini-3.5-flash-lite",
                 "gemini-flash-lite-latest",
@@ -1454,7 +1474,7 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             for model_name in models_to_try:
                 generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
                 print(f"Requesting transcription via REST with model {model_name}...")
-                max_attempts = 2 if model_name == "gemini-3.6-flash" else 1
+                max_attempts = 2 if model_name in ["gemini-3.6-flash", "gemini-3.8-flash"] else 1
                 for attempt in range(max_attempts):
                     try:
                         async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
@@ -1494,15 +1514,23 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
                 srt_text = "\n".join(lines)
             return srt_text.strip()
                 
-        finally:
-            # 5. Delete file to clean up
+    finally:
+        # Delete file from Gemini API storage to clean up
+        if file_name:
             delete_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}"
             try:
                 print("Cleaning up file from Gemini API storage via REST...")
-                async with session.delete(delete_url, headers={"X-goog-api-key": clean_key}, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-                    pass
+                async with aiohttp.ClientSession() as del_session:
+                    async with del_session.delete(delete_url, headers={"X-goog-api-key": clean_key}, timeout=aiohttp.ClientTimeout(total=15)) as resp:
+                        pass
             except Exception as e:
                 print(f"Failed to delete file from Gemini storage: {e}")
+        # Delete local temporary speech-optimized audio
+        if temp_opt_path and os.path.exists(temp_opt_path):
+            try:
+                os.remove(temp_opt_path)
+            except Exception:
+                pass
 
 async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list) -> tuple:
     """
