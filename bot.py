@@ -1457,15 +1457,16 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             }
             print("Requesting transcription & translation via REST...")
             
-            timeout_gen = aiohttp.ClientTimeout(total=300, sock_read=300)
+            timeout_gen = aiohttp.ClientTimeout(total=60, sock_read=60)
             
-            # Resilient models list to prioritize gemini-3.6-flash and bypass temporary 503 high demand spikes
+            # Resilient models list: prioritize gemini-3.6-flash and ultra-fast flash-lite fallbacks
             models_to_try = [
                 "gemini-3.6-flash",
+                "gemini-flash-lite-latest",
+                "gemini-3.5-flash-lite",
+                "gemini-3.1-flash-lite",
                 "gemini-3.8-flash",
                 "gemini-3.5-flash",
-                "gemini-3.5-flash-lite",
-                "gemini-flash-lite-latest",
                 "gemini-flash-latest"
             ]
             
@@ -1594,13 +1595,15 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
         "X-goog-api-key": clean_key,
         "Content-Type": "application/json"
     }
-    timeout_gen = aiohttp.ClientTimeout(total=180, sock_read=180)
+    timeout_gen = aiohttp.ClientTimeout(total=60, sock_read=60)
     
     models_to_try = [
         "gemini-3.6-flash",
-        "gemini-3.5-flash",
-        "gemini-3.5-flash-lite",
         "gemini-flash-lite-latest",
+        "gemini-3.5-flash-lite",
+        "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash",
         "gemini-flash-latest"
     ]
     
