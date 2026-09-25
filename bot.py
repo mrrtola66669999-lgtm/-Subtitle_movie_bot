@@ -1915,7 +1915,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         update_user_custom_api_key(user_id, raw_key)
         await update.message.reply_text(
             "✅ **រក្សាទុក API Key ផ្ទាល់ខ្លួនជោគជ័យ!**\n\n"
-            "ឥឡូវនេះ ប្រសិនបើបងប្រើប្រាស់កូតាឥតគិតថ្លៃប្រចាំថ្ងៃអស់ ៧ ដង ប្រព័ន្ធនឹងរត់ទៅប្រើប្រាស់ API Key ផ្ទាល់ខ្លួនរបស់បងដោយស្វ័យប្រវត្តិតែម្តងបាទ។",
+            "ឥឡូវនេះ រាល់ពេលដែលបងបង្កើត File SRT ឬបកប្រែវីដេអូ ប្រព័ន្ធ AI នឹងដំណើរការដោយប្រើប្រាស់ API Key ផ្ទាល់ខ្លួនរបស់បងដោយស្វ័យប្រវត្តិតែម្តងបាទ។",
             parse_mode="Markdown"
         )
         return
@@ -3082,9 +3082,11 @@ async def post_init(application: Application) -> None:
         # Register Bot Commands Menu
         from telegram import BotCommand, BotCommandScopeChat
         
-        # Register default commands for all users (shows ONLY /quota for a clean menu)
+        # Register default commands for all users
         default_commands = [
-            BotCommand("quota", "📊 ពិនិត្យគណនី និងកូតា")
+            BotCommand("quota", "📊 ពិនិត្យគណនី"),
+            BotCommand("setkey", "🔑 កំណត់ API Key ផ្ទាល់ខ្លួន"),
+            BotCommand("delkey", "🗑️ លុប API Key ផ្ទាល់ខ្លួន")
         ]
         try:
             await application.bot.set_my_commands(default_commands)
@@ -3094,7 +3096,7 @@ async def post_init(application: Application) -> None:
         # Admin-only commands menu (shows /stats and /giveprem in addition to normal commands)
         admin_commands = [
             BotCommand("start", "🤖 ចាប់ផ្តើមប្រើប្រាស់ Bot"),
-            BotCommand("quota", "📊 ពិនិត្យគណនី និងកូតា"),
+            BotCommand("quota", "📊 ពិនិត្យគណនី"),
             BotCommand("setkey", "🔑 កំណត់ API Key ផ្ទាល់ខ្លួន"),
             BotCommand("delkey", "🗑️ លុប API Key ផ្ទាល់ខ្លួន"),
             BotCommand("stats", "📈 ពិនិត្យស្ថិតិប្រព័ន្ធ (Admin Only)"),
@@ -3113,17 +3115,17 @@ async def set_key_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not context.args or len(context.args) == 0:
         await update.message.reply_text(
             "⚠️ **សូមប្រើប្រាស់ទម្រង់៖** `/setkey <API_KEY_របស់បង>`\n\n"
-            "ឧទាហរណ៍៖ `/setkey AIzaSyD...`",
+            "ឧទាហរណ៍៖ `/setkey AIzaSyD...` (ឬ `/setkey AQ.Ab8...`)",
             parse_mode="Markdown"
         )
         return
         
-    api_key = context.args[0].strip().strip("<>").strip()
+    api_key = context.args[0].strip().strip("<>\"' ").strip()
     update_user_custom_api_key(user_id, api_key)
     
     await update.message.reply_text(
         "✅ **រក្សាទុក API Key ផ្ទាល់ខ្លួនជោគជ័យ!**\n\n"
-        "ឥឡូវនេះ ប្រសិនបើបងប្រើប្រាស់កូតាឥតគិតថ្លៃប្រចាំថ្ងៃអស់ ៧ ដង ប្រព័ន្ធនឹងរត់ទៅប្រើប្រាស់ API Key ផ្ទាល់ខ្លួនរបស់បងដោយស្វ័យប្រវត្តិតែម្តងបាទ។",
+        "ឥឡូវនេះ រាល់ពេលដែលបងបង្កើត File SRT ឬបកប្រែវីដេអូ ប្រព័ន្ធ AI នឹងដំណើរការដោយប្រើប្រាស់ API Key ផ្ទាល់ខ្លួនរបស់បងដោយស្វ័យប្រវត្តិតែម្តងបាទ។",
         parse_mode="Markdown"
     )
 
