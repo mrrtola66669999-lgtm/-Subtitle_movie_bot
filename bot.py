@@ -1438,6 +1438,8 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             }
             print("Requesting transcription & translation via REST...")
             
+            timeout_gen = aiohttp.ClientTimeout(total=300, sock_read=300)
+            
             # Resilient models list to bypass temporary 503 high demand spikes
             models_to_try = [
                 "gemini-3.5-flash",
