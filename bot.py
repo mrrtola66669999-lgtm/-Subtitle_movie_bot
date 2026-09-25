@@ -1457,7 +1457,7 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             }
             print("Requesting transcription & translation via REST...")
             
-            timeout_gen = aiohttp.ClientTimeout(total=60, sock_read=60)
+            timeout_gen = aiohttp.ClientTimeout(total=120, sock_read=120)
             
             # Resilient models list: prioritize ultra-reliable, high-quota flash-lite models
             models_to_try = [
@@ -1584,7 +1584,7 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
         "X-goog-api-key": clean_key,
         "Content-Type": "application/json"
     }
-    timeout_gen = aiohttp.ClientTimeout(total=60, sock_read=60)
+    timeout_gen = aiohttp.ClientTimeout(total=120, sock_read=120)
     
     models_to_try = [
         "gemini-3.5-flash-lite",
@@ -2366,7 +2366,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 
                 # Dynamic status explanation
                 if pct < 35:
-                    step_status = "📤 កំពុងបញ្ជូនទិន្នន័យសំឡេងទៅកាន់ Google AI (gemini-3.6-flash)..."
+                    step_status = "📤 កំពុងបញ្ជូនទិន្នន័យសំឡេងទៅកាន់ Google AI..."
                 elif pct < 75:
                     step_status = "🎙️ AI កំពុងស្ដាប់ យល់ន័យ បកប្រែ និងបែងចែកសំឡេង (ប្រុស/ស្រី)..."
                 elif pct < 95:
@@ -2377,7 +2377,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 filled = min(10, max(0, int(pct / 10)))
                 bar = "█" * filled + "░" * (10 - filled)
                 progress_text = (
-                    "⚡ **កំពុងដំណើរការ AI Google Gemini (3.6 Flash)...**\n\n"
+                    "⚡ **កំពុងដំណើរការ AI Google Gemini...**\n\n"
                     f"{duration_info}"
                     f"⏳ រយៈពេលដំណើរការ៖ {elapsed} វិនាទី\n"
                     f"📊 ស្ថានភាព៖ {step_status}\n\n"
