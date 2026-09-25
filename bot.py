@@ -2475,7 +2475,17 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             has_custom = bool(db_user_check and db_user_check.get("custom_api_key") and db_user_check.get("custom_api_key").strip())
             
             # Beautify common API errors for Cambodian users
-            if "RESOURCE_EXHAUSTED" in clean_err or "429" in clean_err or "QuotaFailure" in clean_err:
+            if "402" in clean_err or "prepayment" in clean_err.lower() or "billing" in clean_err.lower():
+                clean_err = (
+                    "💳 **Google API Key របស់បងបានជាប់គម្រោង Paid Billing តែគ្មាន Credit ($0.00) (Status 402)៖**\n\n"
+                    "Google បានផ្អាកដំណើរការ Key នេះព្រោះវាត្រូវបានបង្កើតនៅលើ Project ដែលជាប់គម្រោងគិតលុយ (Pay-as-you-go) តែគ្មានសមតុល្យទឹកប្រាក់។\n\n"
+                    "💡 **របៀបបង្កើត Key ឥតគិតថ្លៃ ១០០% (Free Tier) ៖**\n"
+                    "1. ចូលទៅកាន់ 👉 [Google AI Studio](https://aistudio.google.com/)\n"
+                    "2. ចុច **«Get API key»**\n"
+                    "3. ចុច **«Create API key in new project»** (ជ្រើសរើស Project ថ្មីដែលជា Free មិនបាច់ដាក់កាតធនាគារ)\n"
+                    "4. Copy Key ថ្មីនោះផ្ញើមកកាន់ Bot តាមបញ្ជា ៖ `/setkey <KEY_ថ្មី>`"
+                )
+            elif "RESOURCE_EXHAUSTED" in clean_err or "429" in clean_err or "QuotaFailure" in clean_err:
                 if has_custom:
                     clean_err = (
                         "API Key ផ្ទាល់ខ្លួនរបស់បង ឬ Key របស់ Bot ជួបបញ្ហាកូតាជាមួយ Google (Quota Exceeded / 429)។\n\n"
