@@ -779,8 +779,8 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
                     print(f"Error checking payment via API: {e}")
         else:
             # Fallback to Bakong check by generating original khqr string
-            price_map = {1: 1.00, 3: 2.00, 9: 5.00, 30: 9.99}
-            price = price_map.get(days, 1.00)
+            price_map = {15: 3.99, 30: 5.00, 90: 9.99}
+            price = price_map.get(days, 3.99)
             khqr_string = generate_khqr_string(
                 account_id=BAKONG_ACCOUNT_ID,
                 name=BAKONG_ACCOUNT_NAME,
@@ -2533,10 +2533,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             "សូមជ្រើសរើសរយៈពេលគម្រោងដែលលោកអ្នកចង់ទូទាត់ទិញខាងក្រោម៖"
         )
         keyboard = [
-            [InlineKeyboardButton(text="📅 ១ ថ្ងៃ ($1.00)", callback_data="buy_pack:1:1.00")],
-            [InlineKeyboardButton(text="📅 ៣ ថ្ងៃ ($2.00)", callback_data="buy_pack:3:2.00")],
-            [InlineKeyboardButton(text="📅 ៩ ថ្ងៃ ($5.00)", callback_data="buy_pack:9:5.00")],
-            [InlineKeyboardButton(text="📅 ១ ខែ ($9.99)", callback_data="buy_pack:30:9.99")],
+            [InlineKeyboardButton(text="📅 ១៥ ថ្ងៃ ($3.99)", callback_data="buy_pack:15:3.99")],
+            [InlineKeyboardButton(text="📅 ១ ខែ ($5.00)", callback_data="buy_pack:30:5.00")],
+            [InlineKeyboardButton(text="📅 ៣ ខែ ($9.99)", callback_data="buy_pack:90:9.99")],
             [InlineKeyboardButton(text="🔙 ត្រឡប់ក្រោយ", callback_data="back_to_start")]
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
@@ -3095,15 +3094,13 @@ async def payment_webhook(request: Request):
                 # If days wasn't retrieved from pending payments, calculate based on amount
                 if not days:
                     if amount_val >= 9.99:
-                        days = 30
+                        days = 90
                     elif amount_val >= 5.0:
-                        days = 9
-                    elif amount_val >= 2.0:
-                        days = 3
-                    elif amount_val >= 1.0:
-                        days = 1
+                        days = 30
+                    elif amount_val >= 3.99:
+                        days = 15
                     else:
-                        days = max(1, int(amount_val))
+                        days = max(1, int(amount_val * 4))
                 
                 # Activate/Extend user premium in database
                 activate_user_premium(user_id, days)
