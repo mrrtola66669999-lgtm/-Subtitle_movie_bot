@@ -1446,8 +1446,6 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
                 "gemini-3.5-flash",
                 "gemini-3.5-flash-lite",
                 "gemini-flash-lite-latest",
-                "gemini-3.1-flash-lite",
-                "gemini-3.7-flash",
                 "gemini-flash-latest"
             ]
             
@@ -1456,19 +1454,29 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             for model_name in models_to_try:
                 generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
                 print(f"Requesting transcription via REST with model {model_name}...")
-                try:
-                    async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
-                        gen_text = await resp.text()
-                        if resp.status == 200:
-                            success = True
-                            print(f"Transcription SUCCESS with model {model_name}")
-                            break
-                        elif resp.status in [503, 429, 404]:
-                            print(f"Model {model_name} returned status {resp.status}. Trying next available model...")
+                max_attempts = 2 if model_name == "gemini-3.6-flash" else 1
+                for attempt in range(max_attempts):
+                    try:
+                        async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
+                            gen_text = await resp.text()
+                            if resp.status == 200:
+                                success = True
+                                print(f"Transcription SUCCESS with model {model_name}")
+                                break
+                            elif resp.status in [503, 429]:
+                                print(f"Model {model_name} (attempt {attempt+1}) returned status {resp.status}.")
+                                if attempt < max_attempts - 1:
+                                    await asyncio.sleep(2)
+                                    continue
+                            elif resp.status == 404:
+                                break
+                    except Exception as post_err:
+                        print(f"Model {model_name} request error: {post_err}")
+                        if attempt < max_attempts - 1:
+                            await asyncio.sleep(2)
                             continue
-                except Exception as post_err:
-                    print(f"Model {model_name} request error: {post_err}")
-                    continue
+                if success:
+                    break
                             
             if not success:
                 raise Exception(f"Content generation failed after retries: {gen_text}")
@@ -1565,8 +1573,6 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
         "gemini-3.5-flash",
         "gemini-3.5-flash-lite",
         "gemini-flash-lite-latest",
-        "gemini-3.1-flash-lite",
-        "gemini-3.7-flash",
         "gemini-flash-latest"
     ]
     
@@ -1577,19 +1583,29 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
         for model_name in models_to_try:
             generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
             print(f"Requesting translation via REST with model {model_name}...")
-            try:
-                async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
-                    gen_text = await resp.text()
-                    if resp.status == 200:
-                        success = True
-                        print(f"Translation SUCCESS with model {model_name}")
-                        break
-                    elif resp.status in [503, 429, 404]:
-                        print(f"Model {model_name} returned status {resp.status}. Trying next available model...")
+            max_attempts = 2 if model_name == "gemini-3.6-flash" else 1
+            for attempt in range(max_attempts):
+                try:
+                    async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
+                        gen_text = await resp.text()
+                        if resp.status == 200:
+                            success = True
+                            print(f"Translation SUCCESS with model {model_name}")
+                            break
+                        elif resp.status in [503, 429]:
+                            print(f"Model {model_name} (attempt {attempt+1}) returned status {resp.status}.")
+                            if attempt < max_attempts - 1:
+                                await asyncio.sleep(2)
+                                continue
+                        elif resp.status == 404:
+                            break
+                except Exception as post_err:
+                    print(f"Model {model_name} request error: {post_err}")
+                    if attempt < max_attempts - 1:
+                        await asyncio.sleep(2)
                         continue
-            except Exception as post_err:
-                print(f"Model {model_name} request error: {post_err}")
-                continue
+            if success:
+                break
                         
     if not success:
         raise Exception(f"Translation failed: {gen_text}")
@@ -2318,35 +2334,44 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         
         # Progress bar updater task
         async def update_progress():
-            pct = 0
+            start_time = asyncio.get_event_loop().time()
+            dur_sec = 0
             duration_info = ""
             try:
                 from pydub.utils import mediainfo
                 info = mediainfo(original_mp3_path)
                 dur_sec = float(info.get("duration", 0))
-                if dur_sec > 120:
-                    duration_info = f"\n*(វីដេអូរបស់បងមានប្រវែង {int(dur_sec // 60)} នាទី {int(dur_sec % 60)} វិនាទី ដែលជាវីដេអូវែង ដូចនេះអាចនឹងចំណាយពេលចន្លោះពី ១ ទៅ ២ នាទីបាទ)*\n"
+                if dur_sec > 0:
+                    duration_info = f"🎬 ប្រវែងវីដេអូ៖ {int(dur_sec // 60)} នាទី {int(dur_sec % 60)} វិនាទី\n"
             except Exception:
                 pass
                 
+            # Estimated processing duration roughly 30% to 50% of video duration, minimum 35s
+            estimated_total = max(35.0, dur_sec * 0.45)
             last_text = ""
+            
             while not transcribe_task.done():
-                if pct < 50:
-                    pct += 5
-                elif pct < 80:
-                    pct += 3
+                elapsed = int(asyncio.get_event_loop().time() - start_time)
+                # Calculate smooth progress percentage up to 98%
+                pct = min(98, max(5, int((elapsed / estimated_total) * 90)))
+                
+                # Dynamic status explanation
+                if pct < 35:
+                    step_status = "📤 កំពុងបញ្ជូនទិន្នន័យសំឡេងទៅកាន់ Google AI (gemini-3.6-flash)..."
+                elif pct < 75:
+                    step_status = "🎙️ AI កំពុងស្ដាប់ យល់ន័យ បកប្រែ និងបែងចែកសំឡេង (ប្រុស/ស្រី)..."
                 elif pct < 95:
-                    pct += 1
-                elif pct < 99:
-                    pct += 1
+                    step_status = "✍️ កំពុងបម្លែងជាទម្រង់ Subtitle SRT ភាសាខ្មែរ..."
+                else:
+                    step_status = "✨ ជិតរួចរាល់ហើយ! កំពុងបញ្ចប់ការរៀបចំ Subtitle ចុងក្រោយ..."
                     
                 filled = min(10, max(0, int(pct / 10)))
                 bar = "█" * filled + "░" * (10 - filled)
                 progress_text = (
-                    "🎙️ **កំពុងដំណើរការ AI Google Gemini...**\n"
-                    "កំពុងស្ដាប់យល់ន័យ បកប្រែភាសាចិនមកខ្មែរ\n"
-                    "និងបែងចែកសំឡេងប្រុស/ស្រីដោយស្វ័យប្រវត្ត...\n"
-                    f"{duration_info}\n"
+                    "⚡ **កំពុងដំណើរការ AI Google Gemini (3.6 Flash)...**\n\n"
+                    f"{duration_info}"
+                    f"⏳ រយៈពេលដំណើរការ៖ {elapsed} វិនាទី\n"
+                    f"📊 ស្ថានភាព៖ {step_status}\n\n"
                     f"▓▓▓ [{bar}] {pct}% រង់ចាំ...\n\n"
                     "👉 សូមកុំទាន់ចាកចេញពីផ្ទាំងនេះបាទ"
                 )
@@ -2356,7 +2381,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                         last_text = progress_text
                     except Exception:
                         pass
-                await asyncio.sleep(2.5)
+                await asyncio.sleep(3)
                 
         update_task = asyncio.create_task(update_progress())
         
