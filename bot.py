@@ -194,6 +194,15 @@ async def generate_voice_file(text, voice, output_path, rate="+0%"):
     if voice == "km-KH-PharithNeural":
         voice = "km-KH-PisethNeural"
 
+    # Fallback for Chinese characters if any are present:
+    # edge-tts Khmer voice throws NoAudioReceived on Chinese characters.
+    # Route to appropriate Chinese voice so synthesis succeeds.
+    if re.search(r'[\u4e00-\u9fff]', text) and voice.startswith("km-KH-"):
+        if "Piseth" in voice:
+            voice = "zh-CN-YunxiNeural"
+        else:
+            voice = "zh-CN-XiaoxiaoNeural"
+
     # Save to a temporary mp3 file first
     temp_mp3 = output_path.replace(".wav", ".mp3")
 
@@ -227,8 +236,25 @@ async def generate_voice_file(text, voice, output_path, rate="+0%"):
                 try: os.remove(temp_mp3)
                 except Exception: pass
             if attempt < max_attempts:
-                await asyncio.sleep(1.5)  # Wait before retrying
+                await asyncio.sleep(1.0)  # Wait before retrying
                 
+    # If all attempts failed, generate a short silent audio file to prevent crashing the entire dubbing session
+    try:
+        print(f"Generating silence fallback for clip '{text}' to prevent dubbing failure.")
+        cmd = [
+            "ffmpeg", "-y",
+            "-f", "lavfi",
+            "-i", "anullsrc=r=24000:cl=mono",
+            "-t", "0.5",
+            "-acodec", "pcm_s16le",
+            output_path
+        ]
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
+            return True
+    except Exception as silent_err:
+        print(f"Failed to generate silence fallback: {silent_err}")
+
     return False
 
 def get_video_duration(video_path):
@@ -935,6 +961,21 @@ async def process_dubbing(user_id):
     srt_content = user_data[user_id]["srt_text"]
     output_video_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_output.mp4")
     
+    # Auto-detect if SRT contains Chinese characters and translate to Khmer
+    if re.search(r'[\u4e00-\u9fff]', srt_content):
+        print(f"Chinese characters found in SRT for user {user_id}. Auto-translating to Khmer...")
+        db_user = get_user(user_id)
+        user_key = db_user.get("custom_api_key") if db_user else None
+        if user_key and user_key.strip():
+            try:
+                translated_srt = await translate_srt_to_khmer(srt_content, user_key.strip(), False)
+                if translated_srt and len(translated_srt.strip()) > 0:
+                    srt_content = translated_srt
+                    user_data[user_id]["srt_text"] = srt_content
+                    print("Auto-translation in process_dubbing succeeded.")
+            except Exception as trans_err:
+                print(f"Auto-translation in process_dubbing failed: {trans_err}")
+                
     # 1. Parse SRT
     subtitles = parse_srt_content(srt_content)
     if not subtitles:
@@ -1004,6 +1045,29 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
     import time
     output_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_dubbed_final_{int(time.time())}.mp3")
     
+    # Auto-detect if SRT contains Chinese characters and translate to Khmer
+    if re.search(r'[\u4e00-\u9fff]', srt_content):
+        print(f"Chinese characters found in SRT for user {user_id}. Auto-translating to Khmer before dubbing...")
+        db_user = get_user(user_id)
+        user_key = db_user.get("custom_api_key") if db_user else None
+        if user_key and user_key.strip():
+            try:
+                if query and voice_label:
+                    try:
+                        await query.edit_message_text(
+                            f"✅ បានជ្រើសរើស៖ {voice_label}\n"
+                            "🔄 កំពុងបកប្រែ Subtitle ពីភាសាចិនទៅខ្មែរដោយស្វ័យប្រវត្ត..."
+                        )
+                    except Exception:
+                        pass
+                translated_srt = await translate_srt_to_khmer(srt_content, user_key.strip(), False)
+                if translated_srt and len(translated_srt.strip()) > 0:
+                    srt_content = translated_srt
+                    user_data[user_id]["srt_text"] = srt_content
+                    print("Auto-translation in process_dubbing_audio succeeded.")
+            except Exception as trans_err:
+                print(f"Auto-translation in process_dubbing_audio failed: {trans_err}")
+
     # 1. Parse SRT
     subtitles = parse_srt_content(srt_content)
     if not subtitles:
@@ -1044,7 +1108,9 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
             async with sem:
                 success = await generate_voice_file(text, voice, path, rate=rate)
                 if not success:
-                    raise Exception(f"ជំនាន់សំឡេងបរាជ័យលើអត្ថបទ៖ '{text}' (សូមព្យាយាមម្តងទៀត)")
+                    # If silence fallback was successfully written to path, allow it to continue
+                    if not (os.path.exists(path) and os.path.getsize(path) > 0):
+                        raise Exception(f"ជំនាន់សំឡេងបរាជ័យលើអត្ថបទ៖ '{text}' (សូមព្យាយាមម្តងទៀត)")
                     
             completed_tts += 1
             if query and voice_label:
@@ -1416,21 +1482,29 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
                 
             # 4. Generate Content (transcribe and translate to Khmer SRT)
             prompt = (
-                "You are an expert audio subtitler, translator, and voice gender classifier.\n"
-                "Please listen to the attached audio file (which contains Chinese dialogue).\n"
-                "1. Transcribe the dialogue and translate it accurately into natural Khmer.\n"
-                "2. Strenuously analyze the voice of the speaker for each dialogue block to detect if the speaker is Male or Female.\n"
-                "3. Format the final output strictly as a valid SubRip (.srt) subtitle file.\n"
-                "4. CRITICAL: Every single subtitle block MUST start with either '(ប្រុស) ' (for Male speaker) or '(ស្រី) ' (for Female speaker).\n"
-                "   You MUST NOT omit these gender tags. Even if a line is short, you must analyze and prepend the tag.\n"
-                "   Example format:\n"
-                "   1\n"
-                "   00:00:01,230 --> 00:00:03,500\n"
-                "   (ស្រី) សួស្តីបងប្រុស!\n\n"
-                "   2\n"
-                "   00:00:03,600 --> 00:00:05,800\n"
-                "   (ប្រុស) បាទ សួស្តី តើមានការអីមែនទេ?\n\n"
-                "5. Return ONLY the raw valid SRT text. Do not wrap it in markdown code blocks. Start immediately with '1'."
+                "You are an expert audio translator, Khmer subtitle generator, and voice gender classifier.\n"
+                "Listen to the attached audio file (which contains Chinese/foreign dialogue) and produce a fully translated Khmer SubRip (.srt) subtitle file.\n\n"
+                "CRITICAL MANDATORY INSTRUCTIONS:\n"
+                "1. 100% KHMER TRANSLATION ONLY: Every single line of spoken dialogue MUST be translated into natural, conversational, and fluent Khmer language (ភាសាខ្មែរ / អក្សរខ្មែរ).\n"
+                "   - ABSOLUTELY DO NOT output any Chinese characters (中文 / 汉字), Pinyin, English, or foreign scripts in the subtitle dialogue!\n"
+                "   - DO NOT transcribe in original Chinese. You MUST translate everything into Khmer script.\n"
+                "2. GENDER TAGGING PER LINE:\n"
+                "   - Analyze the speaker's voice pitch and tone for each dialogue block.\n"
+                "   - If the speaker is Male, start the text with '(ប្រុស) '.\n"
+                "   - If the speaker is Female, start the text with '(ស្រី) '.\n"
+                "   - Every subtitle line MUST start with '(ប្រុស) ' or '(ស្រី) '.\n"
+                "3. ACCURATE TIMING:\n"
+                "   - Subtitle timecodes must match the exact timestamps of the speech in the audio.\n"
+                "4. FORMAT:\n"
+                "   - Output strictly in valid SubRip (.srt) format starting immediately with index '1'.\n"
+                "   - Do NOT wrap in markdown code fences.\n\n"
+                "Example of expected output:\n"
+                "1\n"
+                "00:00:01,230 --> 00:00:03,500\n"
+                "(ស្រី) សួស្តីលោកប្រុស តើអ្នកសុខសប្បាយជាទេ?\n\n"
+                "2\n"
+                "00:00:03,600 --> 00:00:05,800\n"
+                "(ប្រុស) បាទ ខ្ញុំសុខសប្បាយធម្មតាទេ ចុះអ្នកវិញ?\n"
             )
             
             payload = {
@@ -1534,6 +1608,16 @@ async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list
             print(f"Attempting Gemini transcription using API key ending in ...{key_end}, is_admin={is_admin}")
             srt_text = await transcribe_audio_to_srt(mp3_path, api_key, is_admin)
             if srt_text and len(srt_text.strip()) > 0:
+                # Check if output contains Chinese or foreign non-Khmer text (CJK Unified Ideographs: \u4e00-\u9fff)
+                if re.search(r'[\u4e00-\u9fff]', srt_text):
+                    print(f"Chinese characters detected in transcribed SRT. Auto-translating to Khmer...")
+                    try:
+                        translated_srt = await translate_srt_to_khmer(srt_text, api_key, is_admin)
+                        if translated_srt and len(translated_srt.strip()) > 0:
+                            srt_text = translated_srt
+                            print("Auto-translation of Chinese SRT to Khmer successful.")
+                    except Exception as trans_err:
+                        print(f"Auto-translation fallback error: {trans_err}")
                 print(f"Gemini transcription successful using API key ending in ...{key_end}")
                 return srt_text, api_key, is_admin
         except Exception as e:
@@ -1550,22 +1634,20 @@ async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list
         raise Exception("No Gemini API keys available for transcription.")
 
 async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = False) -> str:
-    """Translates SRT content into natural Khmer using gemini-2.5-flash."""
+    """Translates SRT content into natural Khmer using gemini models."""
     import aiohttp
     import json
     import asyncio
     
     clean_key = api_key.strip().strip('"').strip("' ")
     
-    generate_url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent"
-    
     prompt = (
         "You are an expert subtitle translator.\n"
-        "Please translate the following SubRip (.srt) subtitle content into natural Khmer.\n"
+        "Please translate the following SubRip (.srt) subtitle content into natural, fluent Khmer (អក្សរខ្មែរ).\n"
         "CRITICAL INSTRUCTIONS:\n"
         "1. You MUST preserve the exact numbering and timecodes of all subtitle blocks. Do NOT modify any timecodes (e.g. 00:00:01,230 --> 00:00:03,500).\n"
         "2. If a subtitle block has a speaker gender tag at the beginning of the text, such as '(ប្រុស)', '(ស្រី)', '[ប្រុស]', '[ស្រី]', '[Male]', '[Female]', you MUST preserve it exactly (translate any English tags to Khmer counterparts like '(ប្រុស)' or '(ស្រី)') and prepend it to the translated text.\n"
-        "3. Do NOT translate or modify the timecodes or the block numbers. Only translate the text dialogue itself.\n"
+        "3. Every single dialogue line MUST be translated into 100% Khmer script. DO NOT leave any Chinese characters or English in the text.\n"
         "4. Return ONLY the translated SubRip (.srt) content. Do NOT include any introductory or concluding comments, no markdown formatting (like ```srt), just raw SRT text.\n\n"
         f"Here is the SRT content to translate:\n\n{srt_text}"
     )
