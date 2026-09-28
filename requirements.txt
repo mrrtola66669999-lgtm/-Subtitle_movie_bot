@@ -9,3 +9,4 @@ google-generativeai
 curl-cffi
 qrcode[pil]
 pillow
+numpy

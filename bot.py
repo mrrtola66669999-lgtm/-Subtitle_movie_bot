@@ -280,7 +280,14 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
     Ultra high-performance audio timeline mixer using NumPy and Wave.
     Processes 300+ clips across an 8-10 minute video in < 0.5s with zero memory bloat (prevents 80% hang)!
     """
-    import numpy as np
+    try:
+        import numpy as np
+    except ImportError:
+        import subprocess
+        import sys
+        subprocess.check_call([sys.executable, "-m", "pip", "install", "numpy"])
+        import numpy as np
+        
     import wave
     
     # Sort subtitles chronologically
