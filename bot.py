@@ -3398,45 +3398,118 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(f"⚠️ កំហុសក្នុងការទាញស្ថិតិ ៖ {e}")
 
 async def give_premium_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Admin-only command to manually grant premium to a user. Usage: /giveprem <user_id> <days>"""
+    """Admin-only command to manually grant or modify premium days for a user. Usage: /giveprem <user_id> <days> or reply with /giveprem <days>"""
     user_id = update.effective_user.id
     if user_id != 1043240083:
         return
 
-    if not context.args or len(context.args) < 2:
-        await update.message.reply_text("💡 **របៀបប្រើប្រាស់៖** `/giveprem <User_ID> <ចំនួនថ្ងៃ>`")
-        return
+    raw_text = update.message.text or ""
+    
+    # 1. Convert Khmer numerals to standard arabic digits
+    khmer_map = str.maketrans('០១២៣៤៥៦៧៨៩', '0123456789')
+    clean_text = raw_text.translate(khmer_map)
+    # Remove zero-width spaces, special unicode spaces, brackets, colons, commas
+    clean_text = re.sub(r'[\u200b-\u200f\ufeff\xa0\u202f<>[\](),;:/\-_]', ' ', clean_text)
+    
+    # Remove command name
+    body = re.sub(r'^\s*giveprem(@\w+)?\s*', '', clean_text.strip(), flags=re.IGNORECASE).strip()
+    
+    # Find all number tokens
+    nums = re.findall(r'\d+', body)
+    
+    target_id = None
+    days = None
+    
+    # Check if this is a reply to another user's message
+    reply_user = update.message.reply_to_message.from_user if update.message.reply_to_message else None
+    
+    if len(nums) >= 2:
+        target_id = int(nums[0])
+        days = int(nums[1])
+    elif len(nums) == 1 and reply_user:
+        target_id = reply_user.id
+        days = int(nums[0])
+    elif len(nums) == 1 and context.args and len(context.args) >= 2:
+        # Fallback check on context.args
+        try:
+            target_id = int(re.sub(r'\D', '', context.args[0]))
+            days = int(re.sub(r'\D', '', context.args[1]))
+        except Exception:
+            pass
 
-    try:
-        target_id = int(context.args[0])
-        days = int(context.args[1])
-    except ValueError:
-        await update.message.reply_text("❌ User ID និងចំនួនថ្ងៃ ត្រូវតែជាលេខរៀងបាទ។")
+    if not target_id or days is None:
+        await update.message.reply_text(
+            "💡 **របៀបប្រើប្រាស់បញ្ជា Admin ៖**\n\n"
+            "👉 `/giveprem <User_ID> <ចំនួនថ្ងៃ>`\n"
+            "👉 ឬ Reply លើសាររបស់ User រួចវាយ `/giveprem <ចំនួនថ្ងៃ>`\n\n"
+            "**ឧទាហរណ៍៖**\n"
+            "• `/giveprem 6056606808 14` (ដាក់ 14 ថ្ងៃ)\n"
+            "• `/giveprem 6056606808 15` (ដាក់ 15 ថ្ងៃ)\n"
+            "• `/giveprem 6056606808 30` (ដាក់ 30 ថ្ងៃ)\n"
+            "• `/giveprem 6056606808 90` (ដាក់ 90 ថ្ងៃ)\n"
+            "• `/giveprem 6056606808 0` (លុប/ផ្អាក Premium វិញ)",
+            parse_mode="Markdown"
+        )
         return
 
     try:
         add_user(target_id)
         import time
+        from datetime import datetime, timezone, timedelta
+        
         now = int(time.time())
         conn = sqlite3.connect(DB_FILE)
         cursor = conn.cursor()
-        cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + days * 86400, target_id))
+        
+        # Check existing premium status
+        cursor.execute("SELECT is_premium, premium_until FROM users WHERE telegram_id = ?", (target_id,))
+        row = cursor.fetchone()
+        existing_until = row[1] if row and row[1] else 0
+        
+        if days == 0:
+            # Remove premium
+            cursor.execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (target_id,))
+            conn.commit()
+            conn.close()
+            await update.message.reply_text(f"🛑 បានផ្អាក/លុបសិទ្ធិ Premium របស់គណនី ID `{target_id}` រួចរាល់ហើយបាទ។")
+            return
+            
+        # If user still has active premium, add the new days on top of their remaining time
+        base_time = max(now, existing_until)
+        new_until = base_time + (days * 86400)
+        
+        cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (new_until, target_id))
         conn.commit()
         conn.close()
         
-        await update.message.reply_text(f"✅ **ធ្វើបច្ចុប្បន្នភាពជោគជ័យ!**\n\nបានបើក Premium ជូនគណនី ID `{target_id}` រយៈពេល `{days}` ថ្ងៃ រួចរាល់ហើយបាទ។")
+        # Calculate human readable expiry date in Cambodia timezone (UTC+7)
+        expiry_dt = datetime.fromtimestamp(new_until, tz=timezone(timedelta(hours=7)))
+        expiry_str = expiry_dt.strftime("%Y-%m-%d %H:%M")
+        
+        await update.message.reply_text(
+            f"✅ **កំណត់ចំនួនថ្ងៃ Premium ជោគជ័យ!**\n\n"
+            f"👤 **User ID ៖** `{target_id}`\n"
+            f"📅 **ចំនួនថ្ងៃបន្ថែម ៖** `{days}` ថ្ងៃ\n"
+            f"⏳ **សុពលភាពរហូតដល់ ៖** `{expiry_str}`",
+            parse_mode="Markdown"
+        )
         
         # Notify the user
         try:
             await context.bot.send_message(
                 chat_id=target_id,
-                text=f"🎉 **គណនីរបស់បងត្រូវបានបើកគម្រោង Premium រួចរាល់ហើយ!**\n\nរយៈពេល៖ `{days} ថ្ងៃ`\n👉 បងអាចផ្ញើឯកសារវីដេអូ ឬឯកសារផ្សេងៗដើម្បីដំណើរការបកប្រែបានភ្លាមៗបាទបង!",
+                text=(
+                    f"🎉 **គណនីរបស់បងត្រូវបានបើកគម្រោង Premium ដោយជោគជ័យ!**\n\n"
+                    f"📅 **រយៈពេល ៖** `{days}` ថ្ងៃ\n"
+                    f"⏳ **សុពលភាពរហូតដល់ ៖** `{expiry_str}`\n\n"
+                    f"👉 បងអាចផ្ញើ link វីដេអូ ឬឯកសារវីដេអូដើម្បីដំណើរការបកប្រែបានភ្លាមៗបាទ!"
+                ),
                 parse_mode="Markdown"
             )
         except Exception as notify_err:
             print(f"Failed to notify manual premium upgrade to user {target_id}: {notify_err}")
     except Exception as e:
-        await update.message.reply_text(f"❌ មានកំហុសក្នុងការកែសម្រួលទិន្នន័យ៖ {e}")
+        await update.message.reply_text(f"❌ មានកំហុសក្នុងការកែសម្រួលទិន្នន័យ ៖ {e}")
 
 def main():
     global global_application
