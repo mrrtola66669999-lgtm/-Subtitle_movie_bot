@@ -880,7 +880,22 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
             if bakong_status == "SUCCESS":
                 status = "SUCCESS"
             else:
-                # 2. Second priority: Check via payment-system.dev check_md5 API
+                # 2. Second priority: Check via payway.payment-system.dev check_transaction_by_md5
+                payway_check_url = f"https://payway.payment-system.dev/api/v1/check_transaction_by_md5/?md5={transaction_id}&api_token={PAYWAY_API_TOKEN}"
+                try:
+                    import httpx
+                    async with httpx.AsyncClient(timeout=8.0) as client:
+                        pw_resp = await client.get(payway_check_url)
+                        if pw_resp.status_code == 200:
+                            pw_json = pw_resp.json()
+                            if pw_json.get("responseCode") in [0, "0"] and pw_json.get("data"):
+                                print(f"PayWay API confirmed transaction MD5 {transaction_id}: SUCCESS")
+                                status = "SUCCESS"
+                except Exception as pw_err:
+                    print(f"Error checking PayWay API: {pw_err}")
+
+            if status != "SUCCESS":
+                # 3. Third priority: Check via payment-system.dev check_md5 API
                 api_url = f"https://www.payment-system.dev/api/v1/?type=check_md5&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&md5={transaction_id}"
                 try:
                     import httpx
