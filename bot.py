@@ -2749,7 +2749,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         try:
             import httpx
             import hashlib
-            async with httpx.AsyncClient(timeout=20.0) as client:
+            async with httpx.AsyncClient(timeout=40.0) as client:
                 response = await client.get(api_url)
                 if response.status_code == 200:
                     res_json = response.json()
