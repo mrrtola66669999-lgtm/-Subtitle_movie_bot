@@ -69,7 +69,7 @@ from pydub import AudioSegment
 
 # Load environment variables
 load_dotenv()
-BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or "8826256703:AAED8Z-iIMW9UJxc7YpSMOta8gKXtiMchHQ"
 
 # Temporary directories configuration
 DOWNLOAD_DIR = "temp_files"
