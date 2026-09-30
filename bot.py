@@ -460,7 +460,7 @@ active_payments = {}
 verifying_transactions = set()
 
 # ABA PayWay & Bakong KHQR configurations
-PAYWAY_LINK = "https://link.payway.com.kh/ABAPAYDi534204H"
+PAYWAY_LINK = "https://link.payway.com.kh/ABAPAYnb5342392"
 PAYWAY_API_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7ImlkIjoiZWZjYTE2YjBjZWJkNDVmZCJ9LCJpYXQiOjE3ODU4NjQ4MDcsImV4cCI6MTc5MzY0MDgwN30.lzyCQOImAxuiKau9OxlDbVZitbtyxJ1b3r_lFZUhqfj"
 PAYWAY_MERCHANT_NAME = "CHENDA TOLA"
 
