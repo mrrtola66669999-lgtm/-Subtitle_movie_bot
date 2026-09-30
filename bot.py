@@ -2957,8 +2957,10 @@ app = FastAPI()
 global_application = None
 
 @app.get("/")
+@app.get("/ping")
+@app.get("/health")
 def read_root():
-    return "Bot is running!"
+    return {"status": "ok", "message": "Bot is running!"}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
