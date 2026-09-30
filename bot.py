@@ -2778,7 +2778,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         except Exception:
             pass
         
-        # 1. Generate dynamic QR using ABA PayWay API
+        # 1. Generate dynamic QR using ABA PayWay API with Cloudflare bypass (curl_cffi)
         api_url = f"https://payway.payment-system.dev/api/v1/generate_qr/?payway_link={PAYWAY_LINK}&amount={price:.2f}&api_token={PAYWAY_API_TOKEN}"
         qr_payload = None
         txn_id = None
@@ -2788,10 +2788,11 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         qr_card_bytes = None
         
         try:
-            import httpx
             import hashlib
-            async with httpx.AsyncClient(timeout=45.0) as client:
-                response = await client.get(api_url)
+            from curl_cffi.requests import AsyncSession
+            async with AsyncSession() as session:
+                response = await session.get(api_url, impersonate="chrome", timeout=35)
+                print(f"PayWay API response status: {response.status_code}")
                 if response.status_code == 200:
                     res_json = response.json()
                     if res_json.get("success") and res_json.get("qr_string"):
@@ -2801,18 +2802,6 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                             txn_id = hashlib.md5(qr_payload.encode('utf-8')).hexdigest()
                         checkout_url = res_json.get("checkout") or PAYWAY_LINK
                         deeplink_url = res_json.get("deeplink_aba")
-                        
-                        # Download official ABA PayWay QR image directly
-                        qr_img_url = res_json.get("link_qr_code")
-                        if qr_img_url:
-                            try:
-                                img_resp = await client.get(qr_img_url, timeout=15.0)
-                                if img_resp.status_code == 200 and len(img_resp.content) > 1000:
-                                    qr_card_bytes = img_resp.content
-                                    print(f"Downloaded official ABA PayWay QR image ({len(qr_card_bytes)} bytes)")
-                            except Exception as img_err:
-                                print(f"Failed to download PayWay QR image: {img_err}")
-                                
                         print(f"Generated dynamic PayWay QR for MD5: {txn_id}")
         except Exception as e:
             print(f"Failed to generate dynamic QR from PayWay API: {e}")
@@ -2821,9 +2810,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         if not qr_payload or not txn_id:
             api_url2 = f"https://www.payment-system.dev/api/v1/?type=generate_qr&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&amount={price:.2f}"
             try:
-                import httpx
-                async with httpx.AsyncClient(timeout=10.0) as client:
-                    resp2 = await client.get(api_url2)
+                from curl_cffi.requests import AsyncSession
+                async with AsyncSession() as session:
+                    resp2 = await session.get(api_url2, impersonate="chrome", timeout=15)
                     if resp2.status_code in [200, 201]:
                         res_json2 = resp2.json()
                         if res_json2.get("status") == "success" and res_json2.get("data"):
