@@ -627,6 +627,44 @@ def init_db():
         conn.commit()
     except sqlite3.OperationalError:
         pass
+
+    # Automatic Restoration of Active Premium Users on New Server Setup
+    try:
+        import time
+        from datetime import datetime, timezone, timedelta
+        tz = timezone(timedelta(hours=7))
+        now = int(time.time())
+        users_to_restore = [
+            (860720256, '2026-10-01 15:46:00'),
+            (461530924, '2026-10-02 20:46:00'),
+            (5635670204, '2026-10-10 19:46:00'),
+            (6714910409, '2026-10-10 21:46:00'),
+            (8250089655, '2026-10-11 06:46:00'),
+            (1210859941, '2026-10-11 23:46:00'),
+            (1043240083, '2026-10-13 11:46:00'),  # Admin
+            (6056606808, '2026-10-13 22:56:00'),
+            (5751191500, '2026-10-10 15:10:00'),
+            (1297893229, '2026-10-25 20:46:00'),
+            (1237188612, '2026-10-26 13:46:00'),
+            (6295271071, '2026-10-27 22:46:00'),
+            (8014153230, '2026-10-28 09:46:00'),
+            (2032555827, '2026-10-28 17:46:00'),
+            (1076261221, '2026-12-27 17:46:00')
+        ]
+        for uid, exp_str in users_to_restore:
+            dt = datetime.strptime(exp_str, '%Y-%m-%d %H:%M:%S').replace(tzinfo=tz)
+            ts = int(dt.timestamp())
+            if ts > now:
+                cursor.execute("SELECT premium_until FROM users WHERE telegram_id = ?", (uid,))
+                row = cursor.fetchone()
+                if not row:
+                    cursor.execute("INSERT INTO users (telegram_id, is_premium, premium_until) VALUES (?, 1, ?)", (uid, ts))
+                elif not row[0] or row[0] < ts:
+                    cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (ts, uid))
+        conn.commit()
+    except Exception as restore_err:
+        print(f"Error restoring premium users in init_db: {restore_err}")
+
     conn.close()
 
 def update_user_custom_api_key(telegram_id: int, api_key: str):
