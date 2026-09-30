@@ -459,7 +459,11 @@ PREMIUM_PRICE_USD = 1.0
 active_payments = {}
 verifying_transactions = set()
 
-# Bakong KHQR configurations
+# ABA PayWay & Bakong KHQR configurations
+PAYWAY_LINK = "https://link.payway.com.kh/ABAPAYnb5342392"
+PAYWAY_API_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7ImlkIjoiZWZjYTE2YjBjZWJkNDVmZCJ9LCJpYXQiOjE3ODU4NjQ4MDcsImV4cCI6MTc5MzY0MDgwN30.lzyCQOImAxuiKau9OxlDbVZitbtyxJ1b3r_lFZUhqfj"
+PAYWAY_MERCHANT_NAME = "CHENDA TOLA"
+
 BAKONG_ACCOUNT_ID = "tola_chenda@bkrt"
 BAKONG_ACCOUNT_NAME = "Tola chenda"
 BAKONG_CITY = "Phnom Penh"
@@ -2734,56 +2738,69 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         except Exception:
             pass
         
-        # 1. Generate dynamic QR using Payment System API
-        api_url = f"https://www.payment-system.dev/api/v1/?type=generate_qr&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&amount={price:.2f}"
+        # 1. Generate dynamic QR using ABA PayWay API
+        api_url = f"https://payway.payment-system.dev/api/v1/generate_qr/?payway_link={PAYWAY_LINK}&amount={price:.2f}&api_token={PAYWAY_API_TOKEN}"
         qr_payload = None
-        qr_image_url = None
         txn_id = None
-        merchant_name = "ចិន្តា តុលា"
-        bill_number = None
+        merchant_name = PAYWAY_MERCHANT_NAME
+        checkout_url = None
         deeplink_url = None
-        is_fallback = False
         
         try:
-            from curl_cffi.requests import AsyncSession
-            async with AsyncSession() as session:
-                # Use a timeout of 10 seconds for the API call
-                response = await session.get(api_url, impersonate="chrome", timeout=10)
-                print(f"Payment API response status: {response.status_code}")
-                if response.status_code in [200, 201]:
+            import httpx
+            import hashlib
+            async with httpx.AsyncClient(timeout=20.0) as client:
+                response = await client.get(api_url)
+                if response.status_code == 200:
                     res_json = response.json()
-                    if res_json.get("status") == "success" and res_json.get("data"):
-                        qr_data = res_json["data"][0]
-                        qr_payload = qr_data.get("qr")
-                        txn_id = qr_data.get("md5") # We use md5 as the txn_id
-                        merchant_name = qr_data.get("merchant_name", "ចិន្តា តុលា")
-                        bill_number = qr_data.get("bill_number", txn_id)
-                        deeplink_url = qr_data.get("deeplink_by_qr")
-                        print(f"Generated dynamic QR from payment-system.dev for MD5: {txn_id}")
+                    if res_json.get("success") and res_json.get("qr_string"):
+                        qr_payload = res_json.get("qr_string")
+                        txn_id = res_json.get("md5")
+                        if not txn_id and qr_payload:
+                            txn_id = hashlib.md5(qr_payload.encode('utf-8')).hexdigest()
+                        checkout_url = res_json.get("checkout") or PAYWAY_LINK
+                        deeplink_url = res_json.get("deeplink_aba")
+                        print(f"Generated dynamic PayWay QR for MD5: {txn_id}")
         except Exception as e:
-            print(f"Failed to generate dynamic QR from payment system API: {e}")
+            print(f"Failed to generate dynamic QR from PayWay API: {e}")
             
-        # Fallback to static QR payload if API fails
+        # Fallback to payment-system.dev if PayWay fails
         if not qr_payload or not txn_id:
-            is_fallback = True
+            api_url2 = f"https://www.payment-system.dev/api/v1/?type=generate_qr&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&amount={price:.2f}"
+            try:
+                import httpx
+                async with httpx.AsyncClient(timeout=10.0) as client:
+                    resp2 = await client.get(api_url2)
+                    if resp2.status_code in [200, 201]:
+                        res_json2 = resp2.json()
+                        if res_json2.get("status") == "success" and res_json2.get("data"):
+                            qr_data = res_json2["data"][0]
+                            qr_payload = qr_data.get("qr")
+                            txn_id = qr_data.get("md5")
+                            merchant_name = qr_data.get("merchant_name", PAYWAY_MERCHANT_NAME)
+            except Exception as err:
+                print(f"Fallback payment API failed: {err}")
+                
+        # Fallback to static QR payload if APIs fail
+        if not qr_payload or not txn_id:
             txn_id = "TXN" + "".join(random.choices(string.ascii_uppercase + string.digits, k=10))
             qr_payload = "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
-            merchant_name = "Tola Chenda"
-            bill_number = txn_id
-            deeplink_url = None
+            checkout_url = PAYWAY_LINK
         
         checkout_text = (
             f"💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium ({days} ថ្ងៃ)**\n\n"
+            f"👤 គណនីទទួល៖ **{merchant_name}** (ABA PayWay)\n"
             f"💵 តម្លៃ៖ **${price:.2f} USD** (ប្រើប្រាស់បាន {days} ថ្ងៃ)\n"
             f"🆔 លេខប្រតិបត្តិការ (Txn ID)៖\n`{txn_id}`\n\n"
-            "👆 សូមស្កេនរូបភាព QR ខាងលើដើម្បីបង់ប្រាក់ ៖"
+            "👆 សូមស្កេនរូបភាព QR ខាងលើ ឬចុចប៊ូតុង **Pay with ABA** ខាងក្រោម ៖"
         )
-        keyboard = [
-            [
-                InlineKeyboardButton(text="✅ ផ្ទៀងផ្ទាត់ (Verify)", callback_data=f"verify_payment:{txn_id}:{days}:{price}"),
-                InlineKeyboardButton(text="❌ បោះបង់ (Cancel)", callback_data="cancel_payment")
-            ]
-        ]
+        keyboard = []
+        if checkout_url:
+            keyboard.append([InlineKeyboardButton(text="📱 បង់តាម ABA Mobile / Web", url=checkout_url)])
+        keyboard.append([
+            InlineKeyboardButton(text="✅ ផ្ទៀងផ្ទាត់ (Verify)", callback_data=f"verify_payment:{txn_id}:{days}:{price}"),
+            InlineKeyboardButton(text="❌ បោះបង់ (Cancel)", callback_data="cancel_payment")
+        ])
         reply_markup = InlineKeyboardMarkup(keyboard)
         
         # Render official styled KHQR red card template in memory
