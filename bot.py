@@ -932,9 +932,19 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
             except Exception as e:
                 print(f"Failed to delete QR photo: {e}")
             try:
+                success_msg = (
+                    f"🎉 **ការទូទាត់ប្រាក់ជោគជ័យ!**\n\n"
+                    f"សូមអបអរសាទរ! គណនីរបស់អ្នកត្រូវបានដំឡើងជា **💎 Premium Member** រយៈពេល **{days} ថ្ងៃ** រួចរាល់ហើយ។\n\n"
+                    f"━━━━━━━━━━━━━━━━━━━━\n"
+                    f"🎬 **លោកអ្នកអាចចាប់ផ្តើមប្រើប្រាស់ Bot បានភ្លាមៗ៖**\n"
+                    f"១. ផ្ញើលីងវីដេអូ (Kuaishou, TikTok, Facebook...) ឬ File វីដេអូ MP4\n"
+                    f"២. ចុច **បង្កើត SRT ដោយស្វ័យប្រវត្តិ**\n"
+                    f"៣. ជ្រើសរើសសំឡេងដើម្បីបញ្ចូលសំឡេងជាភាសាខ្មែរភ្លាមៗ!\n"
+                    f"━━━━━━━━━━━━━━━━━━━━"
+                )
                 await bot.send_message(
                     chat_id=telegram_id,
-                    text=f"🎉 **ការទូទាត់ប្រាក់ជោគជ័យ!**\n\nសូមអបអរសាទរ! គណនីរបស់អ្នកត្រូវបានដំឡើងជា **Premium User** រយៈពេល **{days} ថ្ងៃ** រួចរាល់ហើយ។ លោកអ្នកអាចប្រើប្រាស់មុខងារ Bot ទាំងអស់បានដោយសេរី។",
+                    text=success_msg,
                     parse_mode="Markdown"
                 )
             except Exception as e:
