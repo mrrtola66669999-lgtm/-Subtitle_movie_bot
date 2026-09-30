@@ -471,32 +471,33 @@ BAKONG_CITY = "Phnom Penh"
 BAKONG_API_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7ImlkIjoiMTE3YTYxZGFiZGI4NDI2ZCJ9LCJpYXQiOjE3ODQ4MjQwNjIsImV4cCI6MTc5MjYwMDA2Mn0._0fe-7upa9j-HM5BcxR29qd5eZwjPLVVA1hq34trJ_k"
 
 def create_khqr_card_bytes(qr_payload: str, merchant_name: str = "TOLA CHENDA") -> bytes:
-    """Generates the official styled ABA' QR card with KHQR header, merchant name, and Bakong central emblem."""
+    """Generates the authentic full-width ABA' QR card optimized for Telegram without blurred sidebars."""
     import io
     import os
     import math
     import qrcode
     from PIL import Image, ImageDraw, ImageFont
 
+    canvas_w, canvas_h = 580, 680
+
     # 1. Generate high quality QR code
     qr = qrcode.QRCode(
         version=None,
         error_correction=qrcode.constants.ERROR_CORRECT_H,
         box_size=10,
-        border=2,
+        border=1,
     )
     qr.add_data(qr_payload)
     qr.make(fit=True)
     qr_img = qr.make_image(fill_color="black", back_color="white").convert("RGBA")
-    qr_size = 390
+    qr_size = 410
     qr_img = qr_img.resize((qr_size, qr_size), Image.Resampling.LANCZOS)
 
     # 2. Draw official Bakong Red Star Emblem in center of QR
     center = qr_size // 2
-    r_outer = 30
-    r_inner = 26
+    r_outer = 34
+    r_inner = 30
     qr_draw = ImageDraw.Draw(qr_img)
-    
     # White background circle
     qr_draw.ellipse([center - r_outer, center - r_outer, center + r_outer, center + r_outer], fill="white")
     # Red background circle
@@ -506,15 +507,14 @@ def create_khqr_card_bytes(qr_payload: str, merchant_name: str = "TOLA CHENDA") 
     star_pts = []
     for i in range(16):
         angle = i * (math.pi / 8) - (math.pi / 2)
-        r = 17 if i % 2 == 0 else 10
+        r = 20 if i % 2 == 0 else 12
         star_pts.append((center + r * math.cos(angle), center + r * math.sin(angle)))
     qr_draw.polygon(star_pts, fill="#E11B22", outline="white", width=2)
     # Inner small red circle with white border
-    qr_draw.ellipse([center - 6, center - 6, center + 6, center + 6], fill="#E11B22", outline="white", width=2)
+    qr_draw.ellipse([center - 7, center - 7, center + 7, center + 7], fill="#E11B22", outline="white", width=2)
 
-    # 3. Canvas setup
-    canvas_w, canvas_h = 540, 750
-    img = Image.new("RGBA", (canvas_w, canvas_h), "#F7F8FA")
+    # 3. Canvas setup (Pure clean white background, perfectly proportioned)
+    img = Image.new("RGB", (canvas_w, canvas_h), "white")
     draw = ImageDraw.Draw(img)
 
     def load_font(size: int, bold: bool = True):
@@ -536,7 +536,7 @@ def create_khqr_card_bytes(qr_payload: str, merchant_name: str = "TOLA CHENDA") 
         return ImageFont.load_default()
 
     # Top Title: ABA' QR
-    title_y = 28
+    title_y = 20
     font_aba = load_font(42, bold=True)
     font_quote = load_font(46, bold=True)
     
@@ -552,50 +552,50 @@ def create_khqr_card_bytes(qr_payload: str, merchant_name: str = "TOLA CHENDA") 
     draw.text((title_start_x + w_aba + w_q + 4, title_y), " QR", fill=aba_color, font=font_aba)
 
     # 4. White Card Body
-    card_x, card_y = 40, 95
-    card_w, card_h = 460, 615
-    card_r = 30
+    card_x = 18
+    card_y = 75
+    card_w = canvas_w - (card_x * 2)
+    card_h = canvas_h - card_y - 16
+    card_r = 24
     
-    # Draw card body
-    draw.rounded_rectangle([card_x, card_y, card_x + card_w, card_y + card_h], radius=card_r, fill="white", outline="#E2E8F0", width=2)
+    # Draw card body outline
+    draw.rounded_rectangle([card_x, card_y, card_x + card_w, card_y + card_h], radius=card_r, fill="white", outline="#CBD5E1", width=2)
 
     # Top Red Banner inside card
-    banner_h = 75
-    banner = Image.new("RGBA", (card_w, banner_h + 20), (0, 0, 0, 0))
+    banner_h = 66
+    banner = Image.new("RGBA", (card_w, banner_h + 15), (0, 0, 0, 0))
     banner_draw = ImageDraw.Draw(banner)
-    banner_draw.rounded_rectangle([0, 0, card_w, banner_h + 20], radius=card_r, fill="#E11B22")
+    banner_draw.rounded_rectangle([0, 0, card_w, banner_h + 15], radius=card_r, fill="#E11B22")
     # Slanted cut on the bottom right of red banner
-    banner_draw.polygon([(card_w - 45, banner_h), (card_w, banner_h - 28), (card_w, banner_h + 20), (card_w - 45, banner_h + 20)], fill="white")
-    img.alpha_composite(banner, (card_x, card_y))
+    banner_draw.polygon([(card_w - 45, banner_h), (card_w, banner_h - 26), (card_w, banner_h + 15), (card_w - 45, banner_h + 15)], fill="white")
+    img.paste(banner, (card_x, card_y), banner)
 
     # Re-draw card outline top corners cleanly
     draw.rounded_rectangle([card_x, card_y, card_x + card_w, card_y + card_h], radius=card_r, outline="#CBD5E1", width=1)
 
     # KHQR Text in Banner
-    font_khqr = load_font(34, bold=True)
+    font_khqr = load_font(32, bold=True)
     bbox_k = draw.textbbox((0, 0), "KHQR", font=font_khqr)
     kw = bbox_k[2] - bbox_k[0]
-    draw.text((card_x + (card_w - kw) // 2, card_y + 20), "KHQR", fill="white", font=font_khqr)
+    draw.text((card_x + (card_w - kw) // 2, card_y + 16), "KHQR", fill="white", font=font_khqr)
 
     # Merchant Name
-    font_name = load_font(24, bold=True)
-    draw.text((card_x + 30, card_y + banner_h + 22), merchant_name.upper(), fill="#0F172A", font=font_name)
+    name_y = card_y + banner_h + 18
+    font_name = load_font(23, bold=True)
+    draw.text((card_x + 24, name_y), merchant_name.upper(), fill="#0F172A", font=font_name)
 
     # Dashed Line Separator
-    dash_y = card_y + banner_h + 62
+    dash_y = name_y + 36
     for x in range(card_x + 15, card_x + card_w - 15, 10):
-        draw.line([(x, dash_y), (x + 5, dash_y)], fill="#CBD5E1", width=2)
+        draw.line([(x, dash_y), (x + 5, dash_y)], fill="#E2E8F0", width=2)
 
-    # Paste QR Code
-    qr_x = card_x + (card_w - qr_size) // 2
-    qr_y = dash_y + 16
-    img.alpha_composite(qr_img, (qr_x, qr_y))
+    # Paste QR Code (Centered)
+    qr_x = (canvas_w - qr_size) // 2
+    qr_y = dash_y + 12
+    img.paste(qr_img, (qr_x, qr_y), qr_img)
 
-    # Convert to RGB and return bytes
-    final_img = Image.new("RGB", (canvas_w, canvas_h), "#F7F8FA")
-    final_img.paste(img, (0, 0), img)
     buf = io.BytesIO()
-    final_img.save(buf, format="PNG", quality=95)
+    img.save(buf, format="PNG", quality=95)
     return buf.getvalue()
 
 def crc16_ccitt(data: str) -> str:
