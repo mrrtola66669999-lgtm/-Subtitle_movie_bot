@@ -2745,11 +2745,12 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         merchant_name = PAYWAY_MERCHANT_NAME
         checkout_url = None
         deeplink_url = None
+        qr_card_bytes = None
         
         try:
             import httpx
             import hashlib
-            async with httpx.AsyncClient(timeout=40.0) as client:
+            async with httpx.AsyncClient(timeout=45.0) as client:
                 response = await client.get(api_url)
                 if response.status_code == 200:
                     res_json = response.json()
@@ -2760,6 +2761,18 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                             txn_id = hashlib.md5(qr_payload.encode('utf-8')).hexdigest()
                         checkout_url = res_json.get("checkout") or PAYWAY_LINK
                         deeplink_url = res_json.get("deeplink_aba")
+                        
+                        # Download official ABA PayWay QR image directly
+                        qr_img_url = res_json.get("link_qr_code")
+                        if qr_img_url:
+                            try:
+                                img_resp = await client.get(qr_img_url, timeout=15.0)
+                                if img_resp.status_code == 200 and len(img_resp.content) > 1000:
+                                    qr_card_bytes = img_resp.content
+                                    print(f"Downloaded official ABA PayWay QR image ({len(qr_card_bytes)} bytes)")
+                            except Exception as img_err:
+                                print(f"Failed to download PayWay QR image: {img_err}")
+                                
                         print(f"Generated dynamic PayWay QR for MD5: {txn_id}")
         except Exception as e:
             print(f"Failed to generate dynamic QR from PayWay API: {e}")
@@ -2803,12 +2816,12 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         ])
         reply_markup = InlineKeyboardMarkup(keyboard)
         
-        # Render official styled KHQR red card template in memory
-        qr_card_bytes = None
-        try:
-            qr_card_bytes = create_khqr_card_bytes(qr_payload)
-        except Exception as err:
-            print(f"Failed to generate styled KHQR card image: {err}")
+        # If official ABA PayWay card bytes was not downloaded, generate locally
+        if not qr_card_bytes and qr_payload:
+            try:
+                qr_card_bytes = create_khqr_card_bytes(qr_payload)
+            except Exception as err:
+                print(f"Failed to generate styled KHQR card image: {err}")
             
         # Delete selection text message and send photo with checkout details
         try: await query.message.delete()
@@ -2826,7 +2839,6 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                     parse_mode="Markdown"
                 )
             else:
-                # Fallback to qrserver URL in case Pillow card generation fails
                 fallback_url = f"https://api.qrserver.com/v1/create-qr-code/?size=400x400&data={urllib.parse.quote(qr_payload)}"
                 checkout_msg = await context.bot.send_photo(
                     chat_id=user_id,
