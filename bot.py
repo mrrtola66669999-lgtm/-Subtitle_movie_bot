@@ -741,7 +741,7 @@ def activate_user_premium(telegram_id: int, days: int = 1):
     """Activates premium status for a user starting from now (no accumulation)."""
     now = int(time.time())
     new_expiry = now + (days * 86400)
-        
+    add_user(telegram_id)
     conn = sqlite3.connect(DB_FILE)
     cursor = conn.cursor()
     cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (new_expiry, telegram_id))
@@ -816,9 +816,9 @@ async def call_bakong_api_by_md5(md5_hash: str) -> str:
     }
     payload = {"md5": md5_hash}
     try:
-        from curl_cffi.requests import AsyncSession
-        async with AsyncSession() as session:
-            response = await session.post(url, json=payload, headers=headers, impersonate="chrome", timeout=10)
+        import httpx
+        async with httpx.AsyncClient(timeout=8.0) as client:
+            response = await client.post(url, json=payload, headers=headers)
             if response.status_code == 200:
                 res_data = response.json()
                 code = res_data.get("responseCode")
@@ -834,22 +834,19 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
     """Calls API and updates the bot UI if status changes from PENDING."""
     is_md5 = len(transaction_id) == 32
     
-    # 1. Prevent concurrent checks for the same transaction ID
+    # 1. Prevent concurrent duplicate checks for the same transaction ID
     if transaction_id in verifying_transactions:
+        await asyncio.sleep(0.5)
+        if is_user_premium(telegram_id):
+            return "SUCCESS"
         return "PENDING"
         
-    # 2. Prevent double verification: If it's dynamic (MD5) and not in pending_payments, it was already verified
-    if is_md5:
-        pending = get_pending_payment(transaction_id)
-        if not pending:
-            return "SUCCESS"
-            
     verifying_transactions.add(transaction_id)
     status = "PENDING"
     
     try:
         if is_md5:
-            # 1. First priority: Check directly with NBC Bakong Open API
+            # 1. First priority: Check directly with NBC Bakong Open API (Ultra-fast httpx)
             bakong_status = await call_bakong_api_by_md5(transaction_id)
             if bakong_status == "SUCCESS":
                 status = "SUCCESS"
@@ -857,16 +854,16 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
                 # 2. Second priority: Check via payment-system.dev check_md5 API
                 api_url = f"https://www.payment-system.dev/api/v1/?type=check_md5&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&md5={transaction_id}"
                 try:
-                    from curl_cffi.requests import AsyncSession
-                    async with AsyncSession() as session:
-                        response = await session.get(api_url, impersonate="chrome", timeout=10)
+                    import httpx
+                    async with httpx.AsyncClient(timeout=5.0) as client:
+                        response = await client.get(api_url)
                         if response.status_code == 200:
                             res_json = response.json()
                             api_status = res_json.get("status")
                             if api_status in ["success", "paid", "SUCCESS", "PAID"]:
                                 status = "SUCCESS"
                 except Exception as e:
-                    print(f"Error checking payment via API: {e}")
+                    print(f"Error checking payment via fallback API: {e}")
         else:
             # Fallback to Bakong check by generating original khqr string
             price_map = {15: 3.99, 30: 5.00, 90: 9.99}
@@ -882,14 +879,12 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
             
         if status == "SUCCESS":
             if is_md5:
-                # Double check to prevent double success message if verified concurrently
-                if not get_pending_payment(transaction_id):
-                    return "SUCCESS"
                 delete_pending_payment(transaction_id)
             active_payments.pop(telegram_id, None)
             activate_user_premium(telegram_id, days=days)
             try:
-                await bot.delete_message(chat_id=telegram_id, message_id=message_id)
+                if message_id:
+                    await bot.delete_message(chat_id=telegram_id, message_id=message_id)
             except Exception as e:
                 print(f"Failed to delete QR photo: {e}")
             try:
@@ -905,56 +900,71 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
             
     return status
 
-async def payment_polling_task(telegram_id: int, transaction_id: str, message_id: int, bot):
-    """Smart polling job with dynamic interval delays (15s/30s/60s)."""
+async def payment_polling_task(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1):
+    """Smart polling job with dynamic interval delays (3s/5s/10s)."""
     start_time = time.time()
     user_pay = active_payments.get(telegram_id)
     if not user_pay:
         return
-    manual_event = user_pay["manual_event"]
+    manual_event = user_pay.get("manual_event")
     
     try:
         while True:
             elapsed = time.time() - start_time
             if elapsed >= 1200:
                 try:
-                    await bot.edit_message_text(
+                    if message_id:
+                        await bot.delete_message(chat_id=telegram_id, message_id=message_id)
+                except Exception:
+                    pass
+                try:
+                    await bot.send_message(
                         chat_id=telegram_id,
-                        message_id=message_id,
-                        text="⏰ **ការទូទាត់ប្រាក់បានហួសពេល (Timeout)!**\n\nការទូទាត់ប្រាក់ត្រូវបានលុបចោលដោយសារហួសកំណត់ ២០ នាទី។ សូមចុចទិញគម្រោងម្តងទៀត ប្រសិនបើចង់ទូទាត់ប្រាក់។"
+                        text="⏳ **ការទូទាត់ប្រាក់បានហួសកំណត់ (Expired)!**\n\nរយៈពេល ២០ នាទីសម្រាប់ការបង់ប្រាក់បានបញ្ចប់។ ប្រសិនបើចង់ទិញគម្រោង Premium ម្តងទៀត សូមប្រើប្រាស់ Command /start ឡើងវិញបាទ。",
+                        parse_mode="Markdown"
                     )
                 except Exception as e:
-                    print(f"Failed to edit message: {e}")
+                    print(f"Auto-delete failed to send expired notice: {e}")
                 break
                 
-            if elapsed < 60:
-                interval = 15
-            elif elapsed < 180:
-                interval = 30
+            if elapsed < 30:
+                interval = 3
+            elif elapsed < 120:
+                interval = 5
+            elif elapsed < 300:
+                interval = 10
             else:
-                interval = 60
+                interval = 20
                 
-            status = await check_payment_and_update(telegram_id, transaction_id, message_id, bot)
+            status = await check_payment_and_update(telegram_id, transaction_id, message_id, bot, days=days)
             if status in ["SUCCESS", "FAILED", "EXPIRED"]:
                 break
                 
-            try:
-                await asyncio.wait_for(manual_event.wait(), timeout=interval)
-                manual_event.clear()
-            except asyncio.TimeoutError:
-                pass
+            if manual_event:
+                try:
+                    await asyncio.wait_for(manual_event.wait(), timeout=interval)
+                    manual_event.clear()
+                except asyncio.TimeoutError:
+                    pass
+            else:
+                await asyncio.sleep(interval)
     except asyncio.CancelledError:
         pass
     finally:
-        if telegram_id in active_payments:
+        if telegram_id in active_payments and active_payments[telegram_id].get("txn_id") == transaction_id:
             del active_payments[telegram_id]
+        if len(transaction_id) == 32:
+            delete_pending_payment(transaction_id)
 
-def start_payment_polling(telegram_id: int, transaction_id: str, message_id: int, bot):
+def start_payment_polling(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1):
     """Launches the payment polling job in the background."""
     cancel_active_payment(telegram_id)
     manual_event = asyncio.Event()
-    task = asyncio.create_task(payment_polling_task(telegram_id, transaction_id, message_id, bot))
+    task = asyncio.create_task(payment_polling_task(telegram_id, transaction_id, message_id, bot, days=days))
     active_payments[telegram_id] = {
+        "txn_id": transaction_id,
+        "message_id": message_id,
+        "days": days,
         "task": task,
         "manual_event": manual_event,
         "cancelled": False
@@ -978,11 +988,11 @@ def cancel_active_payment(telegram_id: int):
                     pass
         active_payments.pop(telegram_id, None)
 
-async def trigger_manual_check(telegram_id: int, transaction_id: str, message_id: int, bot) -> bool:
+async def trigger_manual_check(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1) -> bool:
     """Wakes up the sleeping background task to run check immediately."""
     if telegram_id not in active_payments:
         return False
-    status = await check_payment_and_update(telegram_id, transaction_id, message_id, bot)
+    status = await check_payment_and_update(telegram_id, transaction_id, message_id, bot, days=days)
     if status == "PENDING" and telegram_id in active_payments:
         active_payments[telegram_id]["manual_event"].set()
     return True
@@ -1003,6 +1013,19 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handler for /start command."""
     user_id = update.message.from_user.id
     user_data[user_id] = {"video": None, "srt_text": None, "messages_to_delete": []}
+    
+    # Check if user has any pending payment to verify automatically
+    try:
+        conn = sqlite3.connect(DB_FILE)
+        cursor = conn.cursor()
+        cursor.execute("SELECT md5, message_id, days FROM pending_payments WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 1", (user_id,))
+        row = cursor.fetchone()
+        conn.close()
+        if row:
+            p_md5, p_msg_id, p_days = row[0], row[1], row[2]
+            await check_payment_and_update(user_id, p_md5, p_msg_id, context.bot, days=p_days)
+    except Exception as e:
+        print(f"Error checking pending payment on /start: {e}")
     
     # Check premium status
     premium = is_user_premium(user_id)
@@ -2806,39 +2829,14 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 pass
             return
         
-        # Save checkout metadata in active payments
+        # Save checkout metadata in active payments & start background auto-verification
         if checkout_msg:
-            active_payments[user_id] = {
-                "txn_id": txn_id,
-                "message_id": checkout_msg.message_id,
-                "days": days
-            }
-            
             # Store in SQLite database pending_payments if it is dynamic (txn_id is MD5)
             if len(txn_id) == 32:
                 add_pending_payment(txn_id, user_id, checkout_msg.message_id, days)
-            
-            # Spawn asyncio task to auto-delete after 20 minutes (1200 seconds)
-            async def auto_delete_qr():
-                await asyncio.sleep(1200)
-                if active_payments.get(user_id) and active_payments[user_id]["txn_id"] == txn_id:
-                    active_payments.pop(user_id, None)
-                    if len(txn_id) == 32:
-                        delete_pending_payment(txn_id)
-                    try:
-                        await context.bot.delete_message(chat_id=user_id, message_id=checkout_msg.message_id)
-                    except Exception as e:
-                        print(f"Auto-delete failed to delete QR photo: {e}")
-                    try:
-                        await context.bot.send_message(
-                            chat_id=user_id,
-                            text="⏳ **ការទូទាត់ប្រាក់បានហួសកំណត់ (Expired)!**\n\nរយៈពេល ២០ នាទីសម្រាប់ការបង់ប្រាក់បានបញ្ចប់។ ប្រសិនបើចង់ទិញគម្រោង Premium ម្តងទៀត សូមប្រើប្រាស់ Command /start ឡើងវិញបាទ។",
-                            parse_mode="Markdown"
-                        )
-                    except Exception as e:
-                        print(f"Auto-delete failed to send expired notice: {e}")
-                        
-            asyncio.create_task(auto_delete_qr())
+                
+            # Start background auto-polling (checks every 3s/5s/10s automatically)
+            start_payment_polling(user_id, txn_id, checkout_msg.message_id, context.bot, days=days)
             return
 
     elif data.startswith("verify_payment:"):
@@ -2846,11 +2844,24 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         txn_id = parts[1]
         days = int(parts[2])
         price = float(parts[3])
+        
+        # Immediate check
         status = await check_payment_and_update(user_id, txn_id, query.message.message_id, context.bot, days=days)
+        if status != "SUCCESS":
+            # Quick 1s retry in case bank settlement was in transit
+            await asyncio.sleep(1.0)
+            status = await check_payment_and_update(user_id, txn_id, query.message.message_id, context.bot, days=days)
+
         if status == "SUCCESS":
-            await query.answer(f"🎉 ការទូទាត់ប្រាក់ជោគជ័យ! បើកគម្រោង {days} ថ្ងៃ។")
+            try:
+                await query.answer(f"🎉 ការទូទាត់ប្រាក់ជោគជ័យ! បើកគម្រោង {days} ថ្ងៃ។")
+            except Exception:
+                pass
         else:
-            await query.answer("⏳ ការទូទាត់កំពុងរង់ចាំ (Pending)... សូមទូទាត់ប្រាក់ រួចរង់ចាំ ២-៣ វិនាទី សាកល្បងចុចម្តងទៀតបាទ។", show_alert=True)
+            try:
+                await query.answer("⏳ មិនទាន់ទទួលបានប្រាក់ទូទាត់នៅឡើយទេ។ សូមពិនិត្យមើលក្នុងកម្មវិធីធនាគារ (ABA/Bakong) ថាតើបានផ្ទេររួចរាល់ហើយឬនៅ រួចចុចម្តងទៀតបាទ។", show_alert=True)
+            except Exception:
+                pass
         return
 
     elif data == "cancel_payment":
