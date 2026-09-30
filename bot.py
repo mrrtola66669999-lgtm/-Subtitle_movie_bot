@@ -458,6 +458,7 @@ DB_FILE = "/data/users_premium.db" if os.path.exists("/data") else "users_premiu
 PREMIUM_PRICE_USD = 1.0
 active_payments = {}
 verifying_transactions = set()
+txn_locks = {}
 
 # ABA PayWay & Bakong KHQR configurations
 PAYWAY_LINK = "https://link.payway.com.kh/ABAPAYnb5342392"
@@ -861,101 +862,95 @@ async def call_bakong_api_by_md5(md5_hash: str) -> str:
 
 async def check_payment_and_update(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1) -> str:
     """Calls API and updates the bot UI if status changes from PENDING."""
-    is_md5 = len(transaction_id) == 32
-    
-    # 1. Prevent concurrent duplicate checks for the same transaction ID
-    if transaction_id in verifying_transactions:
-        await asyncio.sleep(0.5)
+    if is_user_premium(telegram_id):
+        return "SUCCESS"
+
+    lock = txn_locks.setdefault(transaction_id, asyncio.Lock())
+    async with lock:
         if is_user_premium(telegram_id):
             return "SUCCESS"
-        return "PENDING"
+
+        is_md5 = len(transaction_id) == 32
+        status = "PENDING"
         
-    verifying_transactions.add(transaction_id)
-    status = "PENDING"
-    
-    try:
-        if is_md5:
-            # 1. First priority: Check directly with NBC Bakong Open API (Ultra-fast httpx)
-            bakong_status = await call_bakong_api_by_md5(transaction_id)
-            if bakong_status == "SUCCESS":
-                status = "SUCCESS"
-            else:
-                # 2. Second priority: Check via payway.payment-system.dev check_transaction_by_md5
+        try:
+            if is_md5:
+                # 1. First priority: Check PayWay API via curl_cffi with Chrome impersonation
                 payway_check_url = f"https://payway.payment-system.dev/api/v1/check_transaction_by_md5/?md5={transaction_id}&api_token={PAYWAY_API_TOKEN}"
                 try:
-                    import httpx
-                    async with httpx.AsyncClient(timeout=8.0) as client:
-                        pw_resp = await client.get(payway_check_url)
+                    from curl_cffi.requests import AsyncSession
+                    async with AsyncSession() as session:
+                        pw_resp = await session.get(payway_check_url, impersonate="chrome", timeout=25)
                         if pw_resp.status_code == 200:
                             pw_json = pw_resp.json()
-                            if pw_json.get("responseCode") in [0, "0"] and pw_json.get("data"):
+                            code = pw_json.get("responseCode")
+                            data = pw_json.get("data")
+                            msg = str(pw_json.get("responseMessage", "")).lower()
+                            if (code == 0 or code == "0" or "successfully" in msg) and data:
                                 print(f"PayWay API confirmed transaction MD5 {transaction_id}: SUCCESS")
                                 status = "SUCCESS"
-                except Exception as pw_err:
-                    print(f"Error checking PayWay API: {pw_err}")
-
-            if status != "SUCCESS":
-                # 3. Third priority: Check via payment-system.dev check_md5 API
-                api_url = f"https://www.payment-system.dev/api/v1/?type=check_md5&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&md5={transaction_id}"
-                try:
-                    import httpx
-                    async with httpx.AsyncClient(timeout=5.0) as client:
-                        response = await client.get(api_url)
-                        if response.status_code == 200:
-                            res_json = response.json()
-                            api_status = res_json.get("status")
-                            if api_status in ["success", "paid", "SUCCESS", "PAID"]:
+                            elif pw_json.get("status") in ["success", "paid", "SUCCESS", "PAID"]:
+                                print(f"PayWay API confirmed transaction MD5 {transaction_id}: SUCCESS (status key)")
                                 status = "SUCCESS"
+                except Exception as pw_err:
+                    print(f"Error checking PayWay API for MD5 {transaction_id}: {pw_err}")
+
+                # 2. Second priority: Check NBC Bakong Open API if PayWay has not confirmed
+                if status != "SUCCESS":
+                    try:
+                        bakong_status = await call_bakong_api_by_md5(transaction_id)
+                        if bakong_status == "SUCCESS":
+                            status = "SUCCESS"
+                    except Exception as b_err:
+                        print(f"NBC Bakong check error: {b_err}")
+            else:
+                # Fallback to Bakong check by generating original khqr string
+                price_map = {15: 3.99, 30: 5.00, 90: 9.99}
+                price = price_map.get(days, 3.99)
+                khqr_string = generate_khqr_string(
+                    account_id=BAKONG_ACCOUNT_ID,
+                    name=BAKONG_ACCOUNT_NAME,
+                    city=BAKONG_CITY,
+                    amount=price,
+                    txn_id=transaction_id
+                )
+                status = await call_bakong_api(khqr_string, transaction_id)
+                
+            if status == "SUCCESS":
+                if is_md5:
+                    delete_pending_payment(transaction_id)
+                active_payments.pop(telegram_id, None)
+                activate_user_premium(telegram_id, days=days)
+                try:
+                    if message_id:
+                        await bot.delete_message(chat_id=telegram_id, message_id=message_id)
                 except Exception as e:
-                    print(f"Error checking payment via fallback API: {e}")
-        else:
-            # Fallback to Bakong check by generating original khqr string
-            price_map = {15: 3.99, 30: 5.00, 90: 9.99}
-            price = price_map.get(days, 3.99)
-            khqr_string = generate_khqr_string(
-                account_id=BAKONG_ACCOUNT_ID,
-                name=BAKONG_ACCOUNT_NAME,
-                city=BAKONG_CITY,
-                amount=price,
-                txn_id=transaction_id
-            )
-            status = await call_bakong_api(khqr_string, transaction_id)
-            
-        if status == "SUCCESS":
-            if is_md5:
-                delete_pending_payment(transaction_id)
-            active_payments.pop(telegram_id, None)
-            activate_user_premium(telegram_id, days=days)
-            try:
-                if message_id:
-                    await bot.delete_message(chat_id=telegram_id, message_id=message_id)
-            except Exception as e:
-                print(f"Failed to delete QR photo: {e}")
-            try:
-                success_msg = (
-                    f"🎉 **ការទូទាត់ប្រាក់ជោគជ័យ!**\n\n"
-                    f"សូមអបអរសាទរ! គណនីរបស់អ្នកត្រូវបានដំឡើងជា **💎 Premium Member** រយៈពេល **{days} ថ្ងៃ** រួចរាល់ហើយ។\n\n"
-                    f"━━━━━━━━━━━━━━━━━━━━\n"
-                    f"🎬 **លោកអ្នកអាចចាប់ផ្តើមប្រើប្រាស់ Bot បានភ្លាមៗ៖**\n"
-                    f"១. ផ្ញើលីងវីដេអូ (Kuaishou, TikTok, Facebook...) ឬ File វីដេអូ MP4\n"
-                    f"២. ចុច **បង្កើត SRT ដោយស្វ័យប្រវត្តិ**\n"
-                    f"៣. ជ្រើសរើសសំឡេងដើម្បីបញ្ចូលសំឡេងជាភាសាខ្មែរភ្លាមៗ!\n"
-                    f"━━━━━━━━━━━━━━━━━━━━"
-                )
-                await bot.send_message(
-                    chat_id=telegram_id,
-                    text=success_msg,
-                    parse_mode="Markdown"
-                )
-            except Exception as e:
-                print(f"Failed to send success message: {e}")
-    finally:
-        verifying_transactions.discard(transaction_id)
-            
+                    print(f"Failed to delete QR photo: {e}")
+                try:
+                    success_msg = (
+                        f"🎉 **ការទូទាត់ប្រាក់ជោគជ័យ!**\n\n"
+                        f"សូមអបអរសាទរ! គណនីរបស់អ្នកត្រូវបានដំឡើងជា **💎 Premium Member** រយៈពេល **{days} ថ្ងៃ** រួចរាល់ហើយ។\n\n"
+                        f"━━━━━━━━━━━━━━━━━━━━\n"
+                        f"🎬 **លោកអ្នកអាចចាប់ផ្តើមប្រើប្រាស់ Bot បានភ្លាមៗ៖**\n"
+                        f"១. ផ្ញើលីងវីដេអូ (Kuaishou, TikTok, Facebook...) ឬ File វីដេអូ MP4\n"
+                        f"២. ចុច **បង្កើត SRT ដោយស្វ័យប្រវត្តិ**\n"
+                        f"៣. ជ្រើសរើសសំឡេងដើម្បីបញ្ចូលសំឡេងជាភាសាខ្មែរភ្លាមៗ!\n"
+                        f"━━━━━━━━━━━━━━━━━━━━"
+                    )
+                    await bot.send_message(
+                        chat_id=telegram_id,
+                        text=success_msg,
+                        parse_mode="Markdown"
+                    )
+                except Exception as e:
+                    print(f"Failed to send success message: {e}")
+        except Exception as general_err:
+            print(f"General error in check_payment_and_update: {general_err}")
+                
     return status
 
 async def payment_polling_task(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1):
-    """Smart polling job with dynamic interval delays (3s/5s/10s)."""
+    """Smart polling job with dynamic interval delays."""
     start_time = time.time()
     user_pay = active_payments.get(telegram_id)
     if not user_pay:
@@ -981,14 +976,14 @@ async def payment_polling_task(telegram_id: int, transaction_id: str, message_id
                     print(f"Auto-delete failed to send expired notice: {e}")
                 break
                 
-            if elapsed < 30:
-                interval = 3
-            elif elapsed < 120:
-                interval = 5
-            elif elapsed < 300:
+            if elapsed < 60:
+                interval = 6
+            elif elapsed < 180:
                 interval = 10
+            elif elapsed < 600:
+                interval = 15
             else:
-                interval = 20
+                interval = 30
                 
             status = await check_payment_and_update(telegram_id, transaction_id, message_id, bot, days=days)
             if status in ["SUCCESS", "FAILED", "EXPIRED"]:
@@ -2033,6 +2028,21 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Strictly allow ONLY Premium (paid) users to access the bot features
     if not is_prem:
         if is_payment_keyword or is_receipt_upload:
+            # Check if user has any pending payment and try to verify immediately
+            try:
+                conn = sqlite3.connect(DB_FILE)
+                cursor = conn.cursor()
+                cursor.execute("SELECT md5, message_id, days FROM pending_payments WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 1", (user_id,))
+                row = cursor.fetchone()
+                conn.close()
+                if row:
+                    p_md5, p_msg_id, p_days = row[0], row[1], row[2]
+                    status = await check_payment_and_update(user_id, p_md5, p_msg_id, context.bot, days=p_days)
+                    if status == "SUCCESS":
+                        return
+            except Exception as e:
+                print(f"Error auto-verifying on payment keyword: {e}")
+                
             await update.message.reply_text(
                 "⚠️ **ប្រសិនបើលោកអ្នកបានផ្ទេរប្រាក់រួចរាល់ហើយ សូមប្រញាប់ចុចប៊ូតុង «✅ ផ្ទៀងផ្ទាត់ (Verify)» នៅខាងក្រោមរូបភាព QR កូដ ដែលលោកអ្នកទើបតែបង្កើតឡើង ដើម្បីឱ្យ Bot ដំណើរការបើកគម្រោងជូនបាទបង!**\n\n"
                 "*(ចំណាំ៖ ប្រសិនបើផ្ទាំង QR កូដនោះបានហួសកំណត់ ២០ នាទី ឬបាត់ពីផ្ទាំងឆាតហើយ សូមចុច Command /start ឡើងវិញដើម្បីបង្កើត QR ថ្មី រួចទើបចុច ផ្ទៀងផ្ទាត់ ជាមួយលេខប្រតិបត្តិការចាស់របស់លោកអ្នកបាទបង)*",
@@ -2900,10 +2910,16 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         # Save checkout metadata in active payments & start background auto-verification
         if checkout_msg:
             # Store in SQLite database pending_payments if it is dynamic (txn_id is MD5)
-            if len(txn_id) == 32:
+            if txn_id and len(txn_id) == 32:
                 add_pending_payment(txn_id, user_id, checkout_msg.message_id, days)
                 
-            # Start background auto-polling (checks every 3s/5s/10s automatically)
+            # Also store raw KHQR MD5 if different
+            if qr_payload:
+                raw_khqr_md5 = hashlib.md5(qr_payload.encode('utf-8')).hexdigest()
+                if raw_khqr_md5 != txn_id:
+                    add_pending_payment(raw_khqr_md5, user_id, checkout_msg.message_id, days)
+                
+            # Start background auto-polling
             start_payment_polling(user_id, txn_id, checkout_msg.message_id, context.bot, days=days)
             return
 
@@ -2913,21 +2929,42 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         days = int(parts[2])
         price = float(parts[3])
         
-        # Immediate check
+        # 1. Answer callback immediately with short toast so button is responsive
+        try:
+            await query.answer("⏳ កំពុងផ្ទៀងផ្ទាត់ការបង់ប្រាក់... សូមរង់ចាំមួយភ្លែតបាទ!", show_alert=False)
+        except Exception:
+            pass
+
+        # 2. Check payment directly
         status = await check_payment_and_update(user_id, txn_id, query.message.message_id, context.bot, days=days)
+        
         if status != "SUCCESS":
-            # Quick 1s retry in case bank settlement was in transit
-            await asyncio.sleep(1.0)
-            status = await check_payment_and_update(user_id, txn_id, query.message.message_id, context.bot, days=days)
+            # If not yet verified, check if any other pending payment for this user exists
+            try:
+                conn = sqlite3.connect(DB_FILE)
+                cursor = conn.cursor()
+                cursor.execute("SELECT md5 FROM pending_payments WHERE telegram_id = ? AND md5 != ?", (user_id, txn_id))
+                other_rows = cursor.fetchall()
+                conn.close()
+                for row in other_rows:
+                    other_md5 = row[0]
+                    alt_status = await check_payment_and_update(user_id, other_md5, query.message.message_id, context.bot, days=days)
+                    if alt_status == "SUCCESS":
+                        status = "SUCCESS"
+                        break
+            except Exception as e:
+                print(f"Error checking alternate MD5s: {e}")
 
         if status == "SUCCESS":
-            try:
-                await query.answer(f"🎉 ការទូទាត់ប្រាក់ជោគជ័យ! បើកគម្រោង {days} ថ្ងៃ។")
-            except Exception:
-                pass
+            print(f"User {user_id} verified successfully via button click.")
         else:
             try:
-                await query.answer("⏳ មិនទាន់ទទួលបានប្រាក់ទូទាត់នៅឡើយទេ។ សូមពិនិត្យមើលក្នុងកម្មវិធីធនាគារ (ABA/Bakong) ថាតើបានផ្ទេររួចរាល់ហើយឬនៅ រួចចុចម្តងទៀតបាទ។", show_alert=True)
+                await query.message.reply_text(
+                    "⏳ **មិនទាន់ទទួលបានប្រាក់ទូទាត់នៅឡើយទេបាទ!**\n\n"
+                    "សូមពិនិត្យមើលក្នុងកម្មវិធីធនាគារ (ABA Mobile / Bakong) ថាតើលោកអ្នកបានផ្ទេរប្រាក់ជោគជ័យរួចរាល់ហើយឬនៅ។\n"
+                    "ប្រសិនបើទើបតែផ្ទេររួច សូមរង់ចាំ ៥-១០ វិនាទី រួចចុចប៊ូតុង **«✅ ផ្ទៀងផ្ទាត់ (Verify)»** ម្តងទៀតបាទ។",
+                    parse_mode="Markdown"
+                )
             except Exception:
                 pass
         return
