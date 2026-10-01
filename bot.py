@@ -733,6 +733,7 @@ def init_db():
             (6295271071, '2026-10-27 22:46:00'),
             (8014153230, '2026-10-28 09:46:00'),
             (2032555827, '2026-10-28 17:46:00'),
+            (6214896178, '2026-10-14 11:46:00'),  # 13 Days Premium
             (1076261221, '2026-12-27 17:46:00')
         ]
         for uid, exp_str in users_to_restore:
@@ -745,6 +746,14 @@ def init_db():
                     cursor.execute("INSERT INTO users (telegram_id, is_premium, premium_until) VALUES (?, 1, ?)", (uid, ts))
                 elif not row[0] or row[0] < ts:
                     cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (ts, uid))
+        
+        # Restore Custom API Keys for active users
+        keys_to_restore = [
+            (6214896178, 'AQ.Ab8RN6Jh9Uh7W8zgaow5SzCLG9AjeF-4NE3BarF2ulpwYMF43g')
+        ]
+        for uid, k in keys_to_restore:
+            cursor.execute("UPDATE users SET custom_api_key = ? WHERE telegram_id = ? AND (custom_api_key IS NULL OR custom_api_key = '')", (k, uid))
+            
         conn.commit()
     except Exception as restore_err:
         print(f"Error restoring premium users in init_db: {restore_err}")
