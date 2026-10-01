@@ -79,24 +79,32 @@ os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 # format: { user_id: { "video": str, "srt_text": str } }
 user_data = {}
 
-def srt_time_to_ms(time_str):
-    """Converts SRT timestamp HH:MM:SS,mmm to milliseconds."""
-    time_str = time_str.replace(',', '.')
+def srt_time_to_ms(time_str: str) -> int:
+    """Converts SRT/VTT timestamp to milliseconds supporting HH:MM:SS,mmm, MM:SS,mmm, etc."""
+    time_str = str(time_str).strip().replace(',', '.')
     parts = time_str.split(':')
-    hours = int(parts[0])
-    minutes = int(parts[1])
-    seconds_parts = parts[2].split('.')
-    seconds = int(seconds_parts[0])
-    
-    ms_str = seconds_parts[1] if len(seconds_parts) > 1 else '0'
-    # Normalize to 3 digits (milliseconds)
-    if len(ms_str) < 3:
-        ms_str = ms_str.ljust(3, '0')
-    elif len(ms_str) > 3:
-        ms_str = ms_str[:3]
-    
-    milliseconds = int(ms_str)
-    return (hours * 3600 + minutes * 60 + seconds) * 1000 + milliseconds
+    try:
+        if len(parts) == 3:
+            h = int(parts[0])
+            m = int(parts[1])
+            s_parts = parts[2].split('.')
+            s = int(s_parts[0])
+            ms_str = s_parts[1] if len(s_parts) > 1 else '0'
+            ms_str = ms_str.ljust(3, '0')[:3]
+            ms = int(ms_str)
+            return (h * 3600 + m * 60 + s) * 1000 + ms
+        elif len(parts) == 2:
+            m = int(parts[0])
+            s_parts = parts[1].split('.')
+            s = int(s_parts[0])
+            ms_str = s_parts[1] if len(s_parts) > 1 else '0'
+            ms_str = ms_str.ljust(3, '0')[:3]
+            ms = int(ms_str)
+            return (m * 60 + s) * 1000 + ms
+        else:
+            return int(float(time_str) * 1000)
+    except Exception:
+        return 0
 
 def detect_voice_and_clean_text(text, default_voice="female"):
     """
@@ -146,43 +154,89 @@ def detect_voice_and_clean_text(text, default_voice="female"):
     text = re.sub(r'\s+', ' ', text).strip()
     return voice, text
 
-def parse_srt_content(srt_content):
-    """Parses SRT content string and returns a list of subtitle dictionaries."""
-    # Normalize line endings
-    content = srt_content.replace('\r\n', '\n').strip()
-    # Split blocks by blank lines
-    blocks = re.split(r'\n\s*\n', content)
+def parse_srt_content(srt_content: str):
+    """
+    Ultra-resilient SRT/VTT parser.
+    Parses any subtitle format regardless of newline styles, single/double digit hours,
+    arrows (--> or ->), code fences, or numbering.
+    """
+    if not srt_content or not str(srt_content).strip():
+        return []
+        
+    content = str(srt_content).strip()
+    
+    # Strip markdown code fences if present
+    content = re.sub(r'^```[a-zA-Z0-9_-]*\s*\n', '', content)
+    content = re.sub(r'\n```\s*$', '', content)
+    content = content.replace('\r\n', '\n').replace('\r', '\n')
+    
+    # Pattern 1: Match timing lines with start and end times
+    timing_pattern = re.compile(
+        r'(?:^|\n)\s*(?:(\d+)\s*\n)?\s*(\d{1,2}:\d{2}(?::\d{2})?(?:[,\.]\d{1,3})?)\s*(?:-->|->|–>|—>|to)\s*(\d{1,2}:\d{2}(?::\d{2})?(?:[,\.]\d{1,3})?)\s*\n'
+    )
+    
+    matches = list(timing_pattern.finditer(content))
     subtitles = []
     
-    for block in blocks:
-        lines = block.strip().split('\n')
-        if len(lines) < 2:
-            continue
+    if matches:
+        for i, match in enumerate(matches):
+            start_time_str = match.group(2)
+            end_time_str = match.group(3)
             
-        timing_idx = 0
-        if '-->' not in lines[0] and len(lines) >= 2 and '-->' in lines[1]:
-            timing_idx = 1
-        elif '-->' not in lines[0]:
-            continue
+            start_ms = srt_time_to_ms(start_time_str)
+            end_ms = srt_time_to_ms(end_time_str)
             
-        timing_line = lines[timing_idx]
-        text_lines = lines[timing_idx + 1:]
-        text = ' '.join(text_lines).strip()
-        
-        match = re.match(r'(\d{2}:\d{2}:\d{2}[,\.]\d{1,3})\s*-->\s*(\d{2}:\d{2}:\d{2}[,\.]\d{1,3})', timing_line)
-        if not match:
-            continue
+            text_start_pos = match.end()
+            if i + 1 < len(matches):
+                text_end_pos = matches[i + 1].start()
+                block_text = content[text_start_pos:text_end_pos]
+            else:
+                block_text = content[text_start_pos:]
+                
+            lines = [l.strip() for l in block_text.split('\n') if l.strip()]
+            if lines and lines[-1].isdigit():
+                lines = lines[:-1]
+                
+            text = ' '.join(lines).strip()
+            text = re.sub(r'\s+', ' ', text).strip()
             
-        start_str, end_str = match.groups()
-        start_ms = srt_time_to_ms(start_str)
-        end_ms = srt_time_to_ms(end_str)
-        
-        subtitles.append({
-            'start_ms': start_ms,
-            'end_ms': end_ms,
-            'text': text
-        })
-        
+            if text:
+                subtitles.append({
+                    'start_ms': start_ms,
+                    'end_ms': end_ms,
+                    'text': text
+                })
+                
+    # Fallback Pattern 2: Sequential line parser for irregular formats
+    if not subtitles:
+        lines = content.split('\n')
+        current_sub = None
+        for line in lines:
+            line_s = line.strip()
+            if not line_s:
+                if current_sub and current_sub.get('text'):
+                    subtitles.append(current_sub)
+                    current_sub = None
+                continue
+                
+            time_match = re.search(r'(\d{1,2}:\d{2}(?::\d{2})?(?:[,\.]\d{1,3})?)\s*(?:-->|->|–>|—>|to)\s*(\d{1,2}:\d{2}(?::\d{2})?(?:[,\.]\d{1,3})?)', line_s)
+            if time_match:
+                if current_sub and current_sub.get('text'):
+                    subtitles.append(current_sub)
+                start_ms = srt_time_to_ms(time_match.group(1))
+                end_ms = srt_time_to_ms(time_match.group(2))
+                current_sub = {'start_ms': start_ms, 'end_ms': end_ms, 'text': ''}
+            elif current_sub is not None and not line_s.isdigit():
+                if current_sub['text']:
+                    current_sub['text'] += ' ' + line_s
+                else:
+                    current_sub['text'] = line_s
+                    
+        if current_sub and current_sub.get('text'):
+            subtitles.append(current_sub)
+
+    # Sort subtitles by chronological order
+    subtitles = sorted(subtitles, key=lambda s: s['start_ms'])
     return subtitles
 
 async def generate_voice_file(text, voice, output_path, rate="+0%"):
