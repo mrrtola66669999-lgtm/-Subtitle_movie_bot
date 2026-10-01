@@ -2255,17 +2255,19 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await status_msg.edit_text(f"❌ ការទាញយកវីដេអូពី {service_name} បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")
             return
 
-    # Direct API Key paste auto-save
-    elif update.message.text and (update.message.text.strip().startswith("AIzaSy") or update.message.text.strip().startswith("AQ")):
-        matched = True
-        raw_key = update.message.text.strip().strip("<>\"' ").strip()
-        update_user_custom_api_key(user_id, raw_key)
-        await update.message.reply_text(
-            "✅ **រក្សាទុក API Key ផ្ទាល់ខ្លួនជោគជ័យ!**\n\n"
-            "ឥឡូវនេះ រាល់ពេលដែលបងបង្កើត File SRT ឬបកប្រែវីដេអូ ប្រព័ន្ធ AI នឹងដំណើរការដោយប្រើប្រាស់ API Key ផ្ទាល់ខ្លួនរបស់បងដោយស្វ័យប្រវត្តិតែម្តងបាទ។",
-            parse_mode="Markdown"
-        )
-        return
+    # Direct API Key paste auto-save (supports direct paste or key embedded anywhere in text)
+    elif update.message.text and not update.message.text.startswith("/"):
+        key_match = re.search(r'(AIza[0-9A-Za-z\-_]{20,50}|AQ\.[0-9A-Za-z\-_]{20,80})', update.message.text)
+        if key_match:
+            matched = True
+            raw_key = key_match.group(1).strip()
+            update_user_custom_api_key(user_id, raw_key)
+            await update.message.reply_text(
+                "✅ **រក្សាទុក API Key ផ្ទាល់ខ្លួនជោគជ័យ!**\n\n"
+                "ឥឡូវនេះ រាល់ពេលដែលបងបង្កើត File SRT ឬបកប្រែវីដេអូ ប្រព័ន្ធ AI នឹងដំណើរការដោយប្រើប្រាស់ API Key ផ្ទាល់ខ្លួនរបស់បងដោយស្វ័យប្រវត្តិតែម្តងបាទ។",
+                parse_mode="Markdown"
+            )
+            return
 
     # 4. Direct SRT text copy-paste
     elif update.message.text and "-->" in update.message.text:
@@ -3525,15 +3527,24 @@ async def set_key_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     add_user(user_id)
     
-    if not context.args or len(context.args) == 0:
+    full_text = update.message.text or ""
+    key_match = re.search(r'(AIza[0-9A-Za-z\-_]{20,50}|AQ\.[0-9A-Za-z\-_]{20,80})', full_text)
+    if key_match:
+        api_key = key_match.group(1).strip()
+    elif context.args and len(context.args) > 0:
+        api_key = " ".join(context.args).strip().strip("<>\"':= ").strip()
+    else:
+        api_key = ""
+        
+    if not api_key:
         await update.message.reply_text(
             "⚠️ **សូមប្រើប្រាស់ទម្រង់៖** `/setkey <API_KEY_របស់បង>`\n\n"
-            "ឧទាហរណ៍៖ `/setkey AIzaSyD...` (ឬ `/setkey AQ.Ab8...`)",
+            "ឧទាហរណ៍៖ `/setkey AIzaSyD...`\n"
+            "*(ឬគ្រាន់តែ Copy API Key នោះផ្ញើចូលក្នុង Chat នេះផ្ទាល់)*",
             parse_mode="Markdown"
         )
         return
         
-    api_key = context.args[0].strip().strip("<>\"' ").strip()
     update_user_custom_api_key(user_id, api_key)
     
     await update.message.reply_text(
