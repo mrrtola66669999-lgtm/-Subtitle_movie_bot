@@ -3354,6 +3354,25 @@ def show_traceback():
     except Exception as e:
         return {"error": str(e)}
 
+@app.get("/user-history")
+def user_history_endpoint(user_id: int):
+    try:
+        import os
+        matched_lines = []
+        user_str = str(user_id)
+        if os.path.exists("bot_output.log"):
+            with open("bot_output.log", "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    if user_str in line:
+                        matched_lines.append(line.strip())
+        return {
+            "user_id": user_id,
+            "total_matches": len(matched_lines),
+            "logs": matched_lines[-50:]
+        }
+    except Exception as e:
+        return {"error": str(e)}
+
 @app.post("/webhook/payment")
 async def payment_webhook(request: Request):
     import re
