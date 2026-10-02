@@ -1,0 +1,9 @@
+Line 53: "សូមស្វាគមន៍មកកាន់ Demo Bot សម្រាប់សាកល្បងបង់ប្រាក់ស្វ័យប្រវត្តិតាម KHQR (Bakong)។\n\n"
+Line 75: """Triggers the KHQR checkout and launches the background smart polling task."""
+Line 79: # In production, you would generate a real KHQR string or deep link calling NBC Bakong SDK
+Line 80: # Example mock KHQR payload string:
+Line 81: mock_khqr_payload = f"https://api.bakong.khqr.mock/pay?txn={txn_id}&amount={PREMIUM_PRICE_USD}"
+Line 83: # We display a text representing the QR and ask the user to pay.
+Line 84: # In production, you can use your bot to generate and send a real QR code image.
+Line 89: "👇 សូមស្កេនរូបភាព QR ខាងក្រោមដើម្បីបង់ប្រាក់៖\n\n"
+Line 93: "   │    [ រូបភាព KHQR Code ]  │\n"

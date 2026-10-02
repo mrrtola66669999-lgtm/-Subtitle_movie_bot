@@ -1,0 +1,18 @@
+Line 439: is_premium BOOLEAN DEFAULT 0,
+Line 440: premium_until INTEGER DEFAULT 0
+Line 452: # Migration: Add premium_until column if it doesn't exist
+Line 454: cursor.execute("ALTER TABLE users ADD COLUMN premium_until INTEGER DEFAULT 0")
+Line 540: cursor.execute("INSERT INTO users (telegram_id, is_premium, premium_until) VALUES (?, 0, 0)", (telegram_id,))
+Line 553: cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (new_expiry, telegram_id))
+Line 562: cursor.execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (telegram_id,))
+Line 573: expiry = user.get("premium_until", 0)
+Line 580: return user.get("is_premium", 0) == 1
+Line 589: expiry = user.get("premium_until", 0)
+Line 603: if user.get("is_premium", 0) == 1:
+Line 2111: SELECT telegram_id, premium_until FROM users
+Line 2112: WHERE is_premium = 1 AND (premium_until > ? OR premium_until = 0 OR premium_until IS NULL)
+Line 2113: ORDER BY premium_until ASC
+Line 3130: cursor.execute("SELECT COUNT(*) FROM users WHERE is_premium = 1 AND (premium_until > ? OR premium_until = 0 OR premium_until IS NULL)", (now,))
+Line 3173: cursor.execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (uid,))
+Line 3183: if not user or not user.get("is_premium") or (user.get("premium_until") or 0) < now:
+Line 3187: cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + days * 86400, telegram_id))

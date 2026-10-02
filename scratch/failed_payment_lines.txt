@@ -1,0 +1,8 @@
+Line 663: # Check via payment-system.dev check_md5 API
+Line 664: api_url = f"https://www.payment-system.dev/api/v1/?type=check_md5&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&md5={transaction_id}"
+Line 674: elif api_status in ["failed", "expired", "FAILED", "EXPIRED"]:
+Line 675: status = "FAILED"
+Line 711: elif status in ["FAILED", "EXPIRED"]:
+Line 725: text=f"❌ **ការទូទាត់ប្រាក់បរាជ័យ!**\n\nស្ថានភាព៖ {status}\nសូមសាកល្បងម្តងទៀត ឬទាក់ទងមកកាន់ Support។",
+Line 765: if status in ["SUCCESS", "FAILED", "EXPIRED"]:
+Line 1304: elif state == "FAILED":

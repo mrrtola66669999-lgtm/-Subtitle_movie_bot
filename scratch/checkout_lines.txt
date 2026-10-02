@@ -1,0 +1,18 @@
+Line 839: keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
+Line 1694: keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
+Line 2168: keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
+Line 2452: if data == "buy_premium":
+Line 2453: checkout_text = (
+Line 2465: await query.message.edit_text(checkout_text, reply_markup=reply_markup, parse_mode="Markdown")
+Line 2510: checkout_text = (
+Line 2542: # Delete selection text message and send photo with checkout details
+Line 2549: checkout_msg = await context.bot.send_photo(
+Line 2552: caption=checkout_text,
+Line 2558: checkout_msg = await context.bot.send_photo(
+Line 2561: caption=checkout_text,
+Line 2570: # Save checkout metadata in active payments
+Line 2573: "message_id": checkout_msg.message_id,
+Line 2579: add_pending_payment(txn_id, user_id, checkout_msg.message_id, days)
+Line 2589: await context.bot.delete_message(chat_id=user_id, message_id=checkout_msg.message_id)
+Line 2631: keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
+Line 2641: keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]

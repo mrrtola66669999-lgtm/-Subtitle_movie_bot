@@ -1,0 +1,11 @@
+{
+    "code": 200,
+    "status": "pending",
+    "message": "កំពុងរង់ចាំការបង់ប្រាក់...",
+    "bakong_response": {
+        "responseCode": 1,
+        "responseMessage": "Transaction could not be found. Please check and try again.",
+        "errorCode": 1,
+        "data": null
+    }
+}

@@ -669,52 +669,129 @@ def generate_khqr_string(account_id: str, name: str, city: str, amount: float, t
     """Generates the user's exact working static P2P KHQR payload string to guarantee 100% scan success."""
     return "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
 
-def init_db():
-    """Initializes the database and creates the users and pending_payments tables."""
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS users (
-            telegram_id INTEGER PRIMARY KEY,
-            is_premium BOOLEAN DEFAULT 0,
-            premium_until INTEGER DEFAULT 0
-        )
-    """)
-    cursor.execute("""
-        CREATE TABLE IF NOT EXISTS pending_payments (
-            md5 TEXT PRIMARY KEY,
-            telegram_id INTEGER,
-            message_id INTEGER,
-            days INTEGER,
-            created_at INTEGER
-        )
-    """)
-    # Migration: Add premium_until column if it doesn't exist
-    try:
-        cursor.execute("ALTER TABLE users ADD COLUMN premium_until INTEGER DEFAULT 0")
-        conn.commit()
-    except sqlite3.OperationalError:
-        pass  # Column already exists
-    # Migration: Add daily quota columns if they don't exist
-    try:
-        cursor.execute("ALTER TABLE users ADD COLUMN usage_count INTEGER DEFAULT 0")
-        conn.commit()
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute("ALTER TABLE users ADD COLUMN last_use_date TEXT DEFAULT ''")
-        conn.commit()
-    except sqlite3.OperationalError:
-        pass
-    try:
-        cursor.execute("ALTER TABLE users ADD COLUMN custom_api_key TEXT DEFAULT ''")
-        conn.commit()
-    except sqlite3.OperationalError:
-        pass
+DATABASE_URL = os.environ.get("DATABASE_URL")
+if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
+    DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
-    # Automatic Restoration of Active Premium Users on New Server Setup
+def get_db_connection():
+    """Returns a connection object and a boolean (is_postgres)."""
+    if DATABASE_URL:
+        try:
+            import psycopg2
+            from psycopg2.extras import RealDictCursor
+            conn = psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
+            return conn, True
+        except Exception as e:
+            print(f"PostgreSQL connection warning: {e}. Falling back to SQLite.")
+    
+    conn = sqlite3.connect(DB_FILE)
+    conn.row_factory = sqlite3.Row
+    return conn, False
+
+def db_execute(sql: str, params: tuple = ()):
+    """Executes a SQL command on PostgreSQL or SQLite with automatic parameter placeholder conversion."""
+    conn, is_pg = get_db_connection()
     try:
-        import time
+        cursor = conn.cursor()
+        if is_pg:
+            pg_sql = sql.replace('?', '%s')
+            cursor.execute(pg_sql, params)
+        else:
+            cursor.execute(sql, params)
+        conn.commit()
+    finally:
+        conn.close()
+
+def db_fetchone(sql: str, params: tuple = ()):
+    """Fetches one record as dict from PostgreSQL or SQLite."""
+    conn, is_pg = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        if is_pg:
+            pg_sql = sql.replace('?', '%s')
+            cursor.execute(pg_sql, params)
+        else:
+            cursor.execute(sql, params)
+        row = cursor.fetchone()
+        if row is not None:
+            return dict(row)
+        return None
+    finally:
+        conn.close()
+
+def db_fetchall(sql: str, params: tuple = ()):
+    """Fetches all records as a list of dicts from PostgreSQL or SQLite."""
+    conn, is_pg = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        if is_pg:
+            pg_sql = sql.replace('?', '%s')
+            cursor.execute(pg_sql, params)
+        else:
+            cursor.execute(sql, params)
+        rows = cursor.fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+def init_db():
+    """Initializes database schema and ensures all user tables and startup users exist."""
+    conn, is_pg = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        if is_pg:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS users (
+                    telegram_id BIGINT PRIMARY KEY,
+                    is_premium INTEGER DEFAULT 0,
+                    premium_until BIGINT DEFAULT 0,
+                    custom_api_key TEXT DEFAULT '',
+                    usage_count INTEGER DEFAULT 0,
+                    last_use_date TEXT DEFAULT ''
+                );
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS pending_payments (
+                    md5 TEXT PRIMARY KEY,
+                    telegram_id BIGINT,
+                    message_id BIGINT,
+                    days INTEGER,
+                    created_at BIGINT
+                );
+            """)
+            conn.commit()
+            print("PostgreSQL Cloud Database initialized successfully.")
+        else:
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS users (
+                    telegram_id INTEGER PRIMARY KEY,
+                    is_premium BOOLEAN DEFAULT 0,
+                    premium_until INTEGER DEFAULT 0
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS pending_payments (
+                    md5 TEXT PRIMARY KEY,
+                    telegram_id INTEGER,
+                    message_id INTEGER,
+                    days INTEGER,
+                    created_at INTEGER
+                )
+            """)
+            conn.commit()
+            for col in [
+                "ALTER TABLE users ADD COLUMN premium_until INTEGER DEFAULT 0",
+                "ALTER TABLE users ADD COLUMN usage_count INTEGER DEFAULT 0",
+                "ALTER TABLE users ADD COLUMN last_use_date TEXT DEFAULT ''",
+                "ALTER TABLE users ADD COLUMN custom_api_key TEXT DEFAULT ''"
+            ]:
+                try:
+                    cursor.execute(col)
+                    conn.commit()
+                except Exception:
+                    pass
+
+        # Automatic Restoration / Seeding of Active Users on startup
         from datetime import datetime, timezone, timedelta
         tz = timezone(timedelta(hours=7))
         now = int(time.time())
@@ -733,6 +810,8 @@ def init_db():
             (6295271071, '2026-10-27 22:46:00'),
             (8014153230, '2026-10-28 09:46:00'),
             (2032555827, '2026-10-28 17:46:00'),
+            (782109615, '2026-10-31 23:59:59'),
+            (7937681909, '2026-10-17 23:59:59'),
             (6214896178, '2026-10-14 11:46:00'),  # 13 Days Premium
             (1076261221, '2026-12-27 17:46:00')
         ]
@@ -740,115 +819,86 @@ def init_db():
             dt = datetime.strptime(exp_str, '%Y-%m-%d %H:%M:%S').replace(tzinfo=tz)
             ts = int(dt.timestamp())
             if ts > now:
-                cursor.execute("SELECT premium_until FROM users WHERE telegram_id = ?", (uid,))
+                if is_pg:
+                    cursor.execute("SELECT premium_until FROM users WHERE telegram_id = %s", (uid,))
+                else:
+                    cursor.execute("SELECT premium_until FROM users WHERE telegram_id = ?", (uid,))
                 row = cursor.fetchone()
                 if not row:
-                    cursor.execute("INSERT INTO users (telegram_id, is_premium, premium_until) VALUES (?, 1, ?)", (uid, ts))
-                elif not row[0] or row[0] < ts:
-                    cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (ts, uid))
-        
+                    if is_pg:
+                        cursor.execute("INSERT INTO users (telegram_id, is_premium, premium_until) VALUES (%s, 1, %s)", (uid, ts))
+                    else:
+                        cursor.execute("INSERT INTO users (telegram_id, is_premium, premium_until) VALUES (?, 1, ?)", (uid, ts))
+                else:
+                    prem_val = row["premium_until"] if isinstance(row, dict) else row[0]
+                    if not prem_val or prem_val < ts:
+                        if is_pg:
+                            cursor.execute("UPDATE users SET is_premium = 1, premium_until = %s WHERE telegram_id = %s", (ts, uid))
+                        else:
+                            cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (ts, uid))
+
         # Restore Custom API Keys for active users
         keys_to_restore = [
             (6214896178, 'AQ.Ab8RN6Jh9Uh7W8zgaow5SzCLG9AjeF-4NE3BarF2ulpwYMF43g')
         ]
         for uid, k in keys_to_restore:
-            cursor.execute("UPDATE users SET custom_api_key = ? WHERE telegram_id = ? AND (custom_api_key IS NULL OR custom_api_key = '')", (k, uid))
-            
+            if is_pg:
+                cursor.execute("UPDATE users SET custom_api_key = %s WHERE telegram_id = %s AND (custom_api_key IS NULL OR custom_api_key = '')", (k, uid))
+            else:
+                cursor.execute("UPDATE users SET custom_api_key = ? WHERE telegram_id = ? AND (custom_api_key IS NULL OR custom_api_key = '')", (k, uid))
+
         conn.commit()
-    except Exception as restore_err:
-        print(f"Error restoring premium users in init_db: {restore_err}")
-
-    conn.close()
-
-def update_user_custom_api_key(telegram_id: int, api_key: str):
-    """Updates the custom API key for a user."""
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("UPDATE users SET custom_api_key = ? WHERE telegram_id = ?", (api_key, telegram_id))
-    conn.commit()
-    conn.close()
-
-def update_user_quota(telegram_id: int, usage_count: int, last_date: str):
-    """Updates the daily usage count and date for a user."""
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("UPDATE users SET usage_count = ?, last_use_date = ? WHERE telegram_id = ?", (usage_count, last_date, telegram_id))
-    conn.commit()
-    conn.close()
-
-def add_pending_payment(md5: str, telegram_id: int, message_id: int, days: int):
-    """Stores a pending payment mapping of md5 -> telegram_id, message_id, days."""
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute(
-        "INSERT OR REPLACE INTO pending_payments (md5, telegram_id, message_id, days, created_at) VALUES (?, ?, ?, ?, ?)",
-        (md5, telegram_id, message_id, days, int(time.time()))
-    )
-    conn.commit()
-    conn.close()
-
-def get_pending_payment(md5: str):
-    """Retrieves a pending payment by md5."""
-    conn = sqlite3.connect(DB_FILE)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM pending_payments WHERE md5 = ?", (md5,))
-    row = cursor.fetchone()
-    conn.close()
-    if row:
-        return dict(row)
-    return None
-
-def delete_pending_payment(md5: str):
-    """Deletes a pending payment from the database."""
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("DELETE FROM pending_payments WHERE md5 = ?", (md5,))
-    conn.commit()
-    conn.close()
-
-def get_user(telegram_id: int):
-    """Retrieves user details from database."""
-    conn = sqlite3.connect(DB_FILE)
-    conn.row_factory = sqlite3.Row
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM users WHERE telegram_id = ?", (telegram_id,))
-    row = cursor.fetchone()
-    conn.close()
-    if row:
-        return dict(row)
-    return None
+    except Exception as e:
+        print(f"Error in init_db: {e}")
+    finally:
+        conn.close()
 
 def add_user(telegram_id: int):
     """Adds a new user to the database."""
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
+    conn, is_pg = get_db_connection()
     try:
-        cursor.execute("INSERT INTO users (telegram_id, is_premium, premium_until) VALUES (?, 0, 0)", (telegram_id,))
+        cursor = conn.cursor()
+        if is_pg:
+            cursor.execute(
+                "INSERT INTO users (telegram_id, is_premium, premium_until) VALUES (%s, 0, 0) ON CONFLICT (telegram_id) DO NOTHING",
+                (telegram_id,)
+            )
+        else:
+            cursor.execute(
+                "INSERT OR IGNORE INTO users (telegram_id, is_premium, premium_until) VALUES (?, 0, 0)",
+                (telegram_id,)
+            )
         conn.commit()
-    except sqlite3.IntegrityError:
-        pass
-    conn.close()
+    except Exception as e:
+        print(f"Error adding user {telegram_id}: {e}")
+    finally:
+        conn.close()
+
+def get_user(telegram_id: int):
+    """Retrieves user details from database as a dictionary."""
+    return db_fetchone("SELECT * FROM users WHERE telegram_id = ?", (telegram_id,))
+
+def update_user_custom_api_key(telegram_id: int, api_key: str):
+    """Updates the custom API key for a user."""
+    add_user(telegram_id)
+    db_execute("UPDATE users SET custom_api_key = ? WHERE telegram_id = ?", (api_key, telegram_id))
+
+def update_user_quota(telegram_id: int, usage_count: int, last_date: str):
+    """Updates the daily usage count and date for a user."""
+    add_user(telegram_id)
+    db_execute("UPDATE users SET usage_count = ?, last_use_date = ? WHERE telegram_id = ?", (usage_count, last_date, telegram_id))
 
 def activate_user_premium(telegram_id: int, days: int = 1):
-    """Activates premium status for a user starting from now (no accumulation)."""
+    """Activates premium status for a user starting from now."""
     now = int(time.time())
     new_expiry = now + (days * 86400)
     add_user(telegram_id)
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (new_expiry, telegram_id))
-    conn.commit()
-    conn.close()
+    db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (new_expiry, telegram_id))
     print(f"Premium activated until {new_expiry} for User ID: {telegram_id}")
 
 def deactivate_user_premium(telegram_id: int):
-    """Deactivates premium status for a user (for testing)."""
-    conn = sqlite3.connect(DB_FILE)
-    cursor = conn.cursor()
-    cursor.execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (telegram_id,))
-    conn.commit()
-    conn.close()
+    """Deactivates premium status for a user."""
+    db_execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (telegram_id,))
 
 def is_user_premium(telegram_id: int) -> bool:
     user = get_user(telegram_id)
@@ -856,6 +906,9 @@ def is_user_premium(telegram_id: int) -> bool:
         add_user(telegram_id)
         user = get_user(telegram_id)
     
+    if not user:
+        return False
+        
     now = int(time.time())
     expiry = user.get("premium_until", 0)
     if expiry is None:
@@ -865,6 +918,44 @@ def is_user_premium(telegram_id: int) -> bool:
         return expiry > now
     
     return user.get("is_premium", 0) == 1
+
+def add_pending_payment(md5: str, telegram_id: int, message_id: int, days: int):
+    """Stores a pending payment mapping of md5 -> telegram_id, message_id, days."""
+    now_ts = int(time.time())
+    conn, is_pg = get_db_connection()
+    try:
+        cursor = conn.cursor()
+        if is_pg:
+            cursor.execute(
+                """INSERT INTO pending_payments (md5, telegram_id, message_id, days, created_at)
+                   VALUES (%s, %s, %s, %s, %s)
+                   ON CONFLICT (md5) DO UPDATE SET
+                   telegram_id = EXCLUDED.telegram_id, message_id = EXCLUDED.message_id,
+                   days = EXCLUDED.days, created_at = EXCLUDED.created_at""",
+                (md5, telegram_id, message_id, days, now_ts)
+            )
+        else:
+            cursor.execute(
+                "INSERT OR REPLACE INTO pending_payments (md5, telegram_id, message_id, days, created_at) VALUES (?, ?, ?, ?, ?)",
+                (md5, telegram_id, message_id, days, now_ts)
+            )
+        conn.commit()
+    except Exception as e:
+        print(f"Error adding pending payment {md5}: {e}")
+    finally:
+        conn.close()
+
+def get_pending_payment(md5: str):
+    """Retrieves a pending payment by md5."""
+    return db_fetchone("SELECT * FROM pending_payments WHERE md5 = ?", (md5,))
+
+def get_latest_pending_payment(telegram_id: int):
+    """Retrieves the latest pending payment for a telegram_id."""
+    return db_fetchone("SELECT md5, message_id, days FROM pending_payments WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 1", (telegram_id,))
+
+def delete_pending_payment(md5: str):
+    """Deletes a pending payment from the database."""
+    db_execute("DELETE FROM pending_payments WHERE md5 = ?", (md5,))
 
 def get_premium_status_text(telegram_id: int) -> str:
     user = get_user(telegram_id)
@@ -2505,16 +2596,12 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             return
             
         # Fetch premium users
-        conn = sqlite3.connect(DB_FILE)
-        cursor = conn.cursor()
         now = int(time.time())
-        cursor.execute("""
+        rows = db_fetchall("""
             SELECT telegram_id, premium_until FROM users 
             WHERE is_premium = 1 AND (premium_until > ? OR premium_until = 0 OR premium_until IS NULL)
             ORDER BY premium_until ASC
         """, (now,))
-        rows = cursor.fetchall()
-        conn.close()
         
         if not rows:
             await query.message.reply_text("❌ គ្មានគណនី Premium សកម្មឡើយបាទ។")
@@ -2522,7 +2609,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             
         # Format list
         lines = []
-        for idx, (tg_id, expiry) in enumerate(rows, 1):
+        for idx, r in enumerate(rows, 1):
+            tg_id = r.get("telegram_id") if isinstance(r, dict) else r[0]
+            expiry = r.get("premium_until") if isinstance(r, dict) else r[1]
             if expiry == 0 or expiry is None:
                 rem_str = "ពេញជីវិត (Lifetime)"
             else:
@@ -3006,13 +3095,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         if status != "SUCCESS":
             # If not yet verified, check if any other pending payment for this user exists
             try:
-                conn = sqlite3.connect(DB_FILE)
-                cursor = conn.cursor()
-                cursor.execute("SELECT md5 FROM pending_payments WHERE telegram_id = ? AND md5 != ?", (user_id, txn_id))
-                other_rows = cursor.fetchall()
-                conn.close()
+                other_rows = db_fetchall("SELECT md5 FROM pending_payments WHERE telegram_id = ? AND md5 != ?", (user_id, txn_id))
                 for row in other_rows:
-                    other_md5 = row[0]
+                    other_md5 = row.get("md5") if isinstance(row, dict) else row[0]
                     alt_status = await check_payment_and_update(user_id, other_md5, query.message.message_id, context.bot, days=days)
                     if alt_status == "SUCCESS":
                         status = "SUCCESS"
@@ -3285,12 +3370,7 @@ def debug_logs():
 @app.get("/debug-db")
 def debug_db():
     try:
-        import sqlite3
-        conn = sqlite3.connect(DB_FILE)
-        conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
-        cursor.execute("SELECT * FROM users")
-        rows = cursor.fetchall()
+        rows = db_fetchall("SELECT * FROM users")
         user_list = []
         for r in rows:
             d = dict(r)
@@ -3298,31 +3378,19 @@ def debug_db():
             if k:
                 d["custom_api_key"] = f"{k[:6]}...{k[-6:]}" if len(k) > 12 else "INVALID_OR_SHORT"
             user_list.append(d)
-        conn.close()
-        return {"users": user_list}
+        return {"users": user_list, "is_cloud_db": bool(DATABASE_URL)}
     except Exception as e:
         return {"error": str(e)}
 
 @app.get("/inspect-user")
 def inspect_user_endpoint(user_id: int):
     try:
-        import sqlite3
-        conn = sqlite3.connect(DB_FILE)
-        conn.row_factory = sqlite3.Row
-        cursor = conn.cursor()
-        
-        cursor.execute("SELECT * FROM users WHERE telegram_id = ?", (user_id,))
-        user_row = cursor.fetchone()
-        user_dict = dict(user_row) if user_row else None
-        
-        cursor.execute("SELECT * FROM pending_payments WHERE telegram_id = ?", (user_id,))
-        pending_rows = cursor.fetchall()
-        pending_list = [dict(r) for r in pending_rows]
-        
-        conn.close()
+        user_row = db_fetchone("SELECT * FROM users WHERE telegram_id = ?", (user_id,))
+        pending_rows = db_fetchall("SELECT * FROM pending_payments WHERE telegram_id = ?", (user_id,))
         return {
-            "user": user_dict,
-            "pending_payments": pending_list
+            "user": user_row,
+            "pending_payments": pending_rows,
+            "is_cloud_db": bool(DATABASE_URL)
         }
     except Exception as e:
         return {"error": str(e)}
@@ -3330,16 +3398,10 @@ def inspect_user_endpoint(user_id: int):
 @app.get("/activate-user")
 def activate_user_endpoint(user_id: int, days: int = 30):
     try:
-        import sqlite3
-        import time
-        now = int(time.time())
-        add_user(user_id)
-        conn = sqlite3.connect(DB_FILE)
-        cursor = conn.cursor()
-        cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + days * 86400, user_id))
-        conn.commit()
-        conn.close()
-        return {"success": True, "user_id": user_id, "days": days, "premium_until": now + days * 86400}
+        activate_user_premium(user_id, days)
+        user = get_user(user_id)
+        prem_until = user.get("premium_until", 0) if user else 0
+        return {"success": True, "user_id": user_id, "days": days, "premium_until": prem_until, "is_cloud_db": bool(DATABASE_URL)}
     except Exception as e:
         return {"error": str(e)}
 
@@ -3613,29 +3675,22 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     current_date = datetime.now(timezone(timedelta(hours=7))).strftime("%Y-%m-%d")
 
     try:
-        conn = sqlite3.connect(DB_FILE)
-        cursor = conn.cursor()
+        total_row = db_fetchone("SELECT COUNT(*) as cnt FROM users")
+        total_users = total_row["cnt"] if total_row else 0
         
-        # Total registered users
-        cursor.execute("SELECT COUNT(*) FROM users")
-        total_users = cursor.fetchone()[0]
-        
-        # Premium users (excluding expired ones)
         now = int(time.time())
-        cursor.execute("SELECT COUNT(*) FROM users WHERE is_premium = 1 AND (premium_until > ? OR premium_until = 0 OR premium_until IS NULL)", (now,))
-        premium_users = cursor.fetchone()[0]
+        prem_row = db_fetchone("SELECT COUNT(*) as cnt FROM users WHERE is_premium = 1 AND (premium_until > ? OR premium_until = 0 OR premium_until IS NULL)", (now,))
+        premium_users = prem_row["cnt"] if prem_row else 0
         
-        # Active users today
-        cursor.execute("SELECT COUNT(*) FROM users WHERE last_use_date = ?", (current_date,))
-        active_today = cursor.fetchone()[0]
-        
-        conn.close()
+        active_row = db_fetchone("SELECT COUNT(*) as cnt FROM users WHERE last_use_date = ?", (current_date,))
+        active_today = active_row["cnt"] if active_row else 0
         
         keyboard = [[InlineKeyboardButton("📋 មើលបញ្ជីអ្នកប្រើប្រាស់ Premium", callback_data="view_premium_list")]]
         reply_markup = InlineKeyboardMarkup(keyboard)
         
+        cloud_indicator = " (🌐 Cloud Database)" if DATABASE_URL else " (💾 Local SQLite)"
         await update.message.reply_text(
-            f"📊 **របាយការណ៍ស្ថិតិប្រើប្រាស់ Bot ៖**\n\n"
+            f"📊 **របាយការណ៍ស្ថិតិប្រើប្រាស់ Bot{cloud_indicator} ៖**\n\n"
             f"👥 គណនីចុះឈ្មោះសរុប ៖ `{total_users} នាក់`\n"
             f"👑 គណនី Premium ៖ `{premium_users} នាក់`\n"
             f"⚡ សកម្មក្នុងថ្ងៃនេះ ៖ `{active_today} នាក់`\n"
@@ -3707,19 +3762,12 @@ async def give_premium_command(update: Update, context: ContextTypes.DEFAULT_TYP
         from datetime import datetime, timezone, timedelta
         
         now = int(time.time())
-        conn = sqlite3.connect(DB_FILE)
-        cursor = conn.cursor()
-        
-        # Check existing premium status
-        cursor.execute("SELECT is_premium, premium_until FROM users WHERE telegram_id = ?", (target_id,))
-        row = cursor.fetchone()
-        existing_until = row[1] if row and row[1] else 0
+        user = get_user(target_id)
+        existing_until = (user.get("premium_until") or 0) if user else 0
         
         if days == 0:
             # Remove premium
-            cursor.execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (target_id,))
-            conn.commit()
-            conn.close()
+            deactivate_user_premium(target_id)
             await update.message.reply_text(f"🛑 បានផ្អាក/លុបសិទ្ធិ Premium របស់គណនី ID `{target_id}` រួចរាល់ហើយបាទ។")
             return
             
@@ -3727,9 +3775,7 @@ async def give_premium_command(update: Update, context: ContextTypes.DEFAULT_TYP
         base_time = max(now, existing_until)
         new_until = base_time + (days * 86400)
         
-        cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (new_until, target_id))
-        conn.commit()
-        conn.close()
+        db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (new_until, target_id))
         
         # Calculate human readable expiry date in Cambodia timezone (UTC+7)
         expiry_dt = datetime.fromtimestamp(new_until, tz=timezone(timedelta(hours=7)))
@@ -3791,11 +3837,7 @@ def main():
                 # Only set if they don't have premium, or premium is expired
                 if not user or not user.get("is_premium") or (user.get("premium_until") or 0) < now:
                     add_user(telegram_id)
-                    conn = sqlite3.connect(DB_FILE)
-                    cursor = conn.cursor()
-                    cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + days * 86400, telegram_id))
-                    conn.commit()
-                    conn.close()
+                    db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + days * 86400, telegram_id))
                     print(f"Successfully adjusted User ID {telegram_id} to {days} days Premium.")
             except Exception as err:
                 print(f"Failed to adjust User ID {telegram_id}: {err}")

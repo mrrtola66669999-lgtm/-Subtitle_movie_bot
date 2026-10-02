@@ -1,0 +1,15 @@
+Line 823: "១. ផ្ញើលីង Kuaishou (ឬ File វីដេអូ)\n"
+Line 1117: def scrape_kuaishou_direct_url(url):
+Line 1118: """Scrapes the Kuaishou webpage to find direct MP4 CDN links."""
+Line 1143: print(f"Failed to scrape direct Kuaishou URL: {e}")
+Line 1146: def download_kuaishou_video(url, output_path):
+Line 1147: """Downloads a video from a Kuaishou link by scraping or using yt-dlp as fallback."""
+Line 1150: direct_url = scrape_kuaishou_direct_url(url)
+Line 1183: print(f"Running yt-dlp to download Kuaishou video from: {safe_url}")
+Line 1677: "💡 **ដំណោះស្រាយ**៖ សូមបងផ្ញើវីដេអូនោះជា **លីង Kuaishou** ជំនួសវិញ (ប្រព័ន្ធអាចទាញយកបានរហូតដល់ ៥នាទី ទោះជាទំហំ ៧០MB ក៏ដោយ ព្រោះវាទាញយកក្រៅ Telegram ផ្ទាល់)។",
+Line 1750: "💡 **ដំណោះស្រាយ**៖ សូមបងផ្ញើវីដេអូនោះជា **លីង Kuaishou** ជំនួសវិញ (ប្រព័ន្ធអាចទាញយកបានរហូតដល់ ៥នាទី ទោះជាទំហំ ៧០MB ក៏ដោយ ព្រោះវាទាញយកក្រៅ Telegram ផ្ទាល់)។",
+Line 1760: # 3. Kuaishou video URL
+Line 1761: elif update.message.text and ("kuaishou.com" in update.message.text.lower() or "kwaixiaodian.com" in update.message.text.lower()):
+Line 1767: status_msg = await update.message.reply_text("📥 កំពុងទាញយកវីដេអូពី Kuaishou... សូមរង់ចាំ")
+Line 1768: download_success = await asyncio.to_thread(download_kuaishou_video, url, video_path)
+Line 1797: await status_msg.edit_text("❌ ការទាញយកវីដេអូពី Kuaishou បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")

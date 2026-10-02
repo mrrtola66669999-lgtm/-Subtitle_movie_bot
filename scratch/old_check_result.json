@@ -1,0 +1,12 @@
+{
+    "code": 400,
+    "status": "unsuccessful",
+    "message": "QR Code ផុតកំណត់ (Unsuccessful)",
+    "credit_balance": "501",
+    "bakong_response": {
+        "responseCode": 1,
+        "responseMessage": "Transaction could not be found. Please check and try again.",
+        "errorCode": 1,
+        "data": null
+    }
+}

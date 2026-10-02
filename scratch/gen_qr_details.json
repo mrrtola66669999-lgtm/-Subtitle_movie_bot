@@ -1,0 +1,19 @@
+{
+    "code": 201,
+    "status": "success",
+    "message": "QR Code generated successfully.",
+    "data": [
+        {
+            "qr": "00020101021229200016tola_chenda@bkrt520459995303840540115802KH5912ចិន្តា​ តុលា6010Phnom Penh62670312??????? ????02090814783230119INV-1788346011000490711Terminal 01993400131788346011858011317884324118586304D735",
+            "md5": "5fb0f033a576f934fe9b642e00a59a5f",
+            "bill_number": "INV-178834601100049",
+            "status": "pending",
+            "merchant_name": "ចិន្តា​ តុលា",
+            "deeplink_by_qr": "https://bakong-deeplink.nbc.gov.kh/bakong/nOcO2DT7wwTHYzfFv",
+            "checkout": "https://www.payment-system.dev/api/v1/checkout/5fb0f033a576f934fe9b642e00a59a5f",
+            "link_qr_code": "https://www.payment-system.dev/api/v1/qr/5fb0f033a576f934fe9b642e00a59a5f.png",
+            "expire_date": "2026-09-02 17:46:58"
+        }
+    ],
+    "errors": null
+}
