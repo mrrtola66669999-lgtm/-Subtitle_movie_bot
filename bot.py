@@ -669,7 +669,7 @@ def generate_khqr_string(account_id: str, name: str, city: str, amount: float, t
     """Generates the user's exact working static P2P KHQR payload string to guarantee 100% scan success."""
     return "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
 
-DATABASE_URL = os.environ.get("DATABASE_URL")
+DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://movie_bot_bot_user:nufoXY06kodrT9p1kDmAzOboOOI1DnkF@dpg-daviedm7bikc73e6gufg-a/movie_bot_bot")
 if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 

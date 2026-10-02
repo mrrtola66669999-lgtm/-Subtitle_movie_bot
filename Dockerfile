@@ -1,7 +1,7 @@
 FROM python:3.10-slim
 
 # Install FFmpeg and system dependencies
-RUN apt-get update && apt-get install -y ffmpeg git && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y ffmpeg git gcc libpq-dev python3-dev && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
