@@ -1486,13 +1486,13 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
         # Convert WAV to MP3 using FFmpeg (highly compressed, 1-2MB size!)
         cmd = [
             "ffmpeg", "-y",
-            "-threads", "1",
+            "-threads", "0",
             "-i", mixed_audio_path,
             "-codec:a", "libmp3lame",
-            "-qscale:a", "4",
+            "-b:a", "128k",
             output_audio_path
         ]
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
         
         if os.path.exists(mixed_audio_path):
             os.remove(mixed_audio_path)
@@ -2038,19 +2038,23 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
     status_msg = await update.message.reply_text("🎵 កំពុងទាញយកសំឡេង BGM ដើមចេញពីវីដេអូ ដើម្បីផ្ញើជូនបង...")
     original_mp3_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_bgm.mp3")
     try:
-        # Extract audio using FFmpeg
+        # Extract audio using FFmpeg with multi-threading and optimized CBR encoding
         cmd = [
             "ffmpeg", "-y",
-            "-threads", "1",
+            "-threads", "0",
             "-i", video_path,
             "-vn",
             "-acodec", "libmp3lame",
-            "-qscale:a", "4",
+            "-b:a", "128k",
             original_mp3_path
         ]
         print(f"Extracting original audio for User {user_id} using FFmpeg...")
-        # Run ffmpeg synchronously in a separate thread (DEVNULL prevents blocking pipe deadlocks)
-        await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+        try:
+            await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
+        except subprocess.TimeoutExpired:
+            print("FFmpeg 128k extraction timed out, attempting fast audio stream copy...")
+            copy_cmd = ["ffmpeg", "-y", "-threads", "0", "-i", video_path, "-vn", "-c:a", "copy", original_mp3_path]
+            await asyncio.to_thread(subprocess.run, copy_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
         print(f"Original audio extraction complete for User {user_id}.")
         
         if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
@@ -2708,14 +2712,14 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 try:
                     cmd = [
                         "ffmpeg", "-y",
-                        "-threads", "1",
+                        "-threads", "0",
                         "-i", user_data[user_id]["video"],
                         "-vn",
                         "-acodec", "libmp3lame",
-                        "-qscale:a", "4",
+                        "-b:a", "128k",
                         original_mp3_path
                     ]
-                    await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
                     await extract_msg.delete()
                 except Exception as extract_err:
                     await extract_msg.edit_text(f"❌ មិនអាចទាញយកសំឡេងដើមបានទេ៖ {extract_err}")
