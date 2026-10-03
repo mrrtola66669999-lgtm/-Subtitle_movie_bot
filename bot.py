@@ -1547,7 +1547,7 @@ def extract_subtitles_from_video(video_path, srt_path):
     """Attempts to extract the first subtitle stream from the video to a .srt file."""
     cmd = [
         "ffmpeg", "-y",
-        "-threads", "1",
+        "-threads", "0",
         "-i", video_path,
         "-map", "0:s:0",
         srt_path
@@ -1698,14 +1698,14 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
     temp_opt_path = mp3_path.replace(".mp3", "_gemini_speech_opt.mp3")
     try:
         cmd = [
-            "ffmpeg", "-y", "-threads", "1",
+            "ffmpeg", "-y", "-threads", "0",
             "-i", mp3_path,
             "-ac", "1",
             "-ar", "16000",
             "-b:a", "32k",
             temp_opt_path
         ]
-        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30)
+        res = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
         if res.returncode == 0 and os.path.exists(temp_opt_path) and os.path.getsize(temp_opt_path) > 0:
             upload_path = temp_opt_path
             print(f"Speech audio optimization complete: {os.path.getsize(mp3_path)} -> {os.path.getsize(temp_opt_path)} bytes")

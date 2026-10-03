@@ -1,7 +1,7 @@
 python-telegram-bot>=20.0
 edge-tts
 pydub
-yt-dlp[default,curl-cffi]
+yt-dlp
 python-dotenv
 fastapi
 uvicorn
