@@ -272,7 +272,7 @@ async def generate_voice_file(text, voice, output_path, rate="+0%"):
                 # Convert temp MP3 to output WAV using FFmpeg subprocess directly
                 cmd = [
                     "ffmpeg", "-y",
-                    "-threads", "1",
+                    "-threads", "0",
                     "-i", temp_mp3,
                     "-acodec", "pcm_s16le",
                     "-ac", "1",
@@ -414,7 +414,7 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
             print("Extracting original audio track from video for BGM...")
             cmd = [
                 "ffmpeg", "-y",
-                "-threads", "1",
+                "-threads", "0",
                 "-i", video_path,
                 "-vn",
                 "-acodec", "pcm_s16le",
@@ -468,7 +468,7 @@ def compress_video(input_path, output_path):
     """Compresses a video to make its file size extremely small (1-2MB) for fast upload."""
     cmd = [
         "ffmpeg", "-y",
-        "-threads", "1",
+        "-threads", "0",
         "-i", input_path,
         "-vf", "scale=320:-2",   # Scale down resolution to 320px width (makes encoding 90% faster!)
         "-c:v", "libx264",
@@ -489,7 +489,7 @@ def merge_video_audio(video_path, audio_path, output_path):
     """Replaces original video audio with the new audio track using FFmpeg."""
     cmd = [
         "ffmpeg", "-y",
-        "-threads", "1",
+        "-threads", "0",
         "-i", video_path,
         "-i", audio_path,
         "-map", "0:v",        # Map video stream from input 0
@@ -2037,27 +2037,47 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
     """Extracts original audio track from video as MP3, sends it to the user, and optionally shows the Auto-SRT button."""
     status_msg = await update.message.reply_text("🎵 កំពុងទាញយកសំឡេង BGM ដើមចេញពីវីដេអូ ដើម្បីផ្ញើជូនបង...")
     original_mp3_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_bgm.mp3")
+    extracted_successfully = False
     try:
-        # Extract audio using FFmpeg with multi-threading and optimized CBR encoding
-        cmd = [
-            "ffmpeg", "-y",
-            "-threads", "0",
-            "-i", video_path,
-            "-vn",
-            "-acodec", "libmp3lame",
-            "-b:a", "128k",
-            original_mp3_path
-        ]
-        print(f"Extracting original audio for User {user_id} using FFmpeg...")
+        # Tier 1: Fast CBR MP3 encoding with multi-threading
+        print(f"Extracting original audio for User {user_id} using FFmpeg CBR 128k...")
         try:
+            cmd = [
+                "ffmpeg", "-y",
+                "-threads", "0",
+                "-i", video_path,
+                "-vn",
+                "-acodec", "libmp3lame",
+                "-b:a", "128k",
+                original_mp3_path
+            ]
             await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
-        except subprocess.TimeoutExpired:
-            print("FFmpeg 128k extraction timed out, attempting fast audio stream copy...")
-            copy_cmd = ["ffmpeg", "-y", "-threads", "0", "-i", video_path, "-vn", "-c:a", "copy", original_mp3_path]
-            await asyncio.to_thread(subprocess.run, copy_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
-        print(f"Original audio extraction complete for User {user_id}.")
-        
-        if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
+            if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
+                extracted_successfully = True
+        except Exception as e1:
+            print(f"Tier 1 extraction failed: {e1}, attempting Tier 2 (fast stream copy)...")
+            
+        # Tier 2: Direct Audio Stream Copy (Instantaneous, 0 CPU re-encoding)
+        if not extracted_successfully:
+            try:
+                copy_cmd = ["ffmpeg", "-y", "-threads", "0", "-i", video_path, "-vn", "-c:a", "copy", original_mp3_path]
+                await asyncio.to_thread(subprocess.run, copy_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+                if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
+                    extracted_successfully = True
+            except Exception as e2:
+                print(f"Tier 2 extraction failed: {e2}, attempting Tier 3 (fast mono 64k)...")
+
+        # Tier 3: Ultra-fast Mono 64k CBR MP3
+        if not extracted_successfully:
+            try:
+                mono_cmd = ["ffmpeg", "-y", "-threads", "0", "-i", video_path, "-vn", "-ac", "1", "-acodec", "libmp3lame", "-b:a", "64k", original_mp3_path]
+                await asyncio.to_thread(subprocess.run, mono_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+                if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
+                    extracted_successfully = True
+            except Exception as e3:
+                print(f"Tier 3 extraction failed: {e3}")
+
+        if extracted_successfully and os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
             await status_msg.delete()
             from datetime import timezone, timedelta
             cambodia_now = datetime.now(timezone(timedelta(hours=7)))
@@ -2088,32 +2108,40 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
                     write_timeout=300
                 )
             print(f"Original audio sent successfully to User {user_id}.")
-                
-            if send_prompt_button:
-                keyboard = [
-                    [
-                        InlineKeyboardButton("✨ បង្កើត SRT ដោយស្វ័យប្រវត្ត (Auto-SRT)", callback_data="auto_generate_srt")
-                    ]
-                ]
-                reply_markup = InlineKeyboardMarkup(keyboard)
-                
-                await context.bot.send_message(
-                    chat_id=update.message.chat_id,
-                    text=(
-                        "✅ **ទទួលបានវីដេអូរួចរាល់ហើយ!**\n\n"
-                        "👉 បងអាចផ្ញើ File SRT មកដោយដៃ ឬចុចប៊ូតុងខាងក្រោមដើម្បីឱ្យប្រព័ន្ធ AI "
-                        "បកប្រែ និងបង្កើត Subtitle SRT ខ្មែរ (ជាមួយ Tag ប្រុស/ស្រី) ដោយស្វ័យប្រវត្តិតែម្ដងបាទ៖"
-                    ),
-                    reply_markup=reply_markup,
-                    parse_mode="Markdown"
-                )
         else:
-            raise Exception("Generated MP3 file is empty.")
+            print(f"Audio extraction was unable to produce MP3 for User {user_id}.")
+            try:
+                await status_msg.delete()
+            except Exception:
+                pass
+                
+        if send_prompt_button:
+            keyboard = [
+                [
+                    InlineKeyboardButton("✨ បង្កើត SRT ដោយស្វ័យប្រវត្ត (Auto-SRT)", callback_data="auto_generate_srt")
+                ]
+            ]
+            reply_markup = InlineKeyboardMarkup(keyboard)
+            
+            await context.bot.send_message(
+                chat_id=update.message.chat_id,
+                text=(
+                    "✅ **ទទួលបានវីដេអូរួចរាល់ហើយ!**\n\n"
+                    "👉 បងអាចផ្ញើ File SRT មកដោយដៃ ឬចុចប៊ូតុងខាងក្រោមដើម្បីឱ្យប្រព័ន្ធ AI "
+                    "បកប្រែ និងបង្កើត Subtitle SRT ខ្មែរ (ជាមួយ Tag ប្រុស/ស្រី) ដោយស្វ័យប្រវត្តិតែម្ដងបាទ៖"
+                ),
+                reply_markup=reply_markup,
+                parse_mode="Markdown"
+            )
     except Exception as e:
-        print(f"Error extracting original audio: {e}")
-        await status_msg.edit_text(f"❌ មិនអាចទាញយកសំឡេងដើមបានទេ៖ {e}")
+        print(f"Error in extract_and_send_original_audio: {e}")
+        try:
+            await status_msg.edit_text("✅ **ទទួលបានវីដេអូរួចរាល់!** សូមចុចប៊ូតុង Auto-SRT ខាងក្រោមដើម្បីបន្ត។")
+            keyboard = [[InlineKeyboardButton("✨ បង្កើត SRT ដោយស្វ័យប្រវត្ត (Auto-SRT)", callback_data="auto_generate_srt")]]
+            await context.bot.send_message(chat_id=update.message.chat_id, text="ចុចទីនេះដើម្បីបកប្រែ SRT៖", reply_markup=InlineKeyboardMarkup(keyboard))
+        except Exception:
+            pass
     finally:
-        # Keep the MP3 on disk so that if the user clicks the Auto-SRT button later, we can read it!
         pass
 
 async def process_video_file(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id, video_file, video_path):
@@ -3230,7 +3258,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.1.0-optimized-threads0"}
+
+@app.get("/version")
+def read_version():
+    return {"version": "2.1.0-optimized-threads0", "threads": "0", "timeout": 180}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
