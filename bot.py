@@ -70,6 +70,7 @@ from pydub import AudioSegment
 # Load environment variables
 load_dotenv()
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or "8826256703:AAED8Z-iIMW9UJxc7YpSMOta8gKXtiMchHQ"
+DEFAULT_SYSTEM_API_KEY = os.getenv("DEFAULT_SYSTEM_API_KEY") or "cc_EoCiGSq3gdSlLuBEhZlpxeARBQyqGXkxpffPNNRElLmpPHaA"
 
 # Temporary directories configuration
 DOWNLOAD_DIR = "temp_files"
@@ -1256,6 +1257,8 @@ async def process_dubbing(user_id):
         print(f"Chinese characters found in SRT for user {user_id}. Auto-translating to Khmer...")
         db_user = get_user(user_id)
         user_key = db_user.get("custom_api_key") if db_user else None
+        if not (user_key and user_key.strip()):
+            user_key = DEFAULT_SYSTEM_API_KEY
         if user_key and user_key.strip():
             try:
                 translated_srt = await translate_srt_to_khmer(srt_content, user_key.strip(), False)
@@ -1357,6 +1360,8 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
         print(f"Chinese characters found in SRT for user {user_id}. Auto-translating to Khmer before dubbing...")
         db_user = get_user(user_id)
         user_key = db_user.get("custom_api_key") if db_user else None
+        if not (user_key and user_key.strip()):
+            user_key = DEFAULT_SYSTEM_API_KEY
         if user_key and user_key.strip():
             try:
                 if query and voice_label:
@@ -1917,9 +1922,13 @@ async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list
     last_error = None
     for api_key, is_admin in keys_to_try:
         try:
-            key_end = api_key[-6:] if len(api_key) > 6 else ""
+            gemini_key_for_audio = api_key
+            if api_key.startswith("cc_"):
+                gemini_key_for_audio = os.getenv("GEMINI_API_KEY") or "AQ.Ab8RN6LDGJqPMIHe2VWpMiFGPobxLqvbGWwKCUqZwEU-NaEqxQ"
+                
+            key_end = gemini_key_for_audio[-6:] if len(gemini_key_for_audio) > 6 else ""
             print(f"Attempting Gemini transcription using API key ending in ...{key_end}, is_admin={is_admin}")
-            srt_text = await transcribe_audio_to_srt(mp3_path, api_key, is_admin)
+            srt_text = await transcribe_audio_to_srt(mp3_path, gemini_key_for_audio, is_admin)
             if srt_text and len(srt_text.strip()) > 0:
                 # Check if output contains Chinese or foreign non-Khmer text (CJK Unified Ideographs: \u4e00-\u9fff)
                 if re.search(r'[\u4e00-\u9fff]', srt_text):
@@ -1965,57 +1974,97 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
         f"Here is the SRT content to translate:\n\n{srt_text}"
     )
     
-    payload = {
-        "contents": [
-            {
-                "parts": [
-                    {"text": prompt}
-                ]
-            }
+    if clean_key.startswith("cc_"):
+        # CodeCraft API translation engine (OpenAI-compatible)
+        cc_url = "https://codecraftapi.com/v1/chat/completions"
+        cc_headers = {
+            "Authorization": f"Bearer {clean_key}",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+            "Content-Type": "application/json"
+        }
+        cc_models = [
+            "gemini-3.7-flash",
+            "deepseek-v4-flash-0731",
+            "gpt-5.5",
+            "gemini-3.6-flash"
         ]
-    }
-    
-    headers = {
-        "X-goog-api-key": clean_key,
-        "Content-Type": "application/json"
-    }
-    timeout_gen = aiohttp.ClientTimeout(total=120, sock_read=120)
-    
-    models_to_try = [
-        "gemini-3.5-flash-lite",
-        "gemini-flash-lite-latest",
-        "gemini-3.1-flash-lite",
-        "gemini-3.6-flash",
-        "gemini-3.5-flash",
-        "gemini-flash-latest"
-    ]
-    
-    gen_text = ""
-    success = False
-    
-    async with aiohttp.ClientSession() as session:
-        for model_name in models_to_try:
-            generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
-            print(f"Requesting translation via REST with model {model_name}...")
-            try:
-                async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
-                    gen_text = await resp.text()
-                    if resp.status == 200:
-                        success = True
-                        print(f"Translation SUCCESS with model {model_name}")
-                        break
-                    elif resp.status in [503, 429, 404]:
-                        print(f"Model {model_name} returned status {resp.status}. Trying next available model...")
-                        continue
-            except Exception as post_err:
-                print(f"Model {model_name} request error: {post_err}")
-                continue
-                        
-    if not success:
-        raise Exception(f"Translation failed: {gen_text}")
+        translated_text = ""
+        success = False
+        async with aiohttp.ClientSession() as session:
+            for model_name in cc_models:
+                cc_payload = {
+                    "model": model_name,
+                    "messages": [{"role": "user", "content": prompt}]
+                }
+                print(f"Requesting CodeCraft translation via REST with model {model_name}...")
+                try:
+                    async with session.post(cc_url, headers=cc_headers, json=cc_payload, timeout=aiohttp.ClientTimeout(total=45)) as resp:
+                        if resp.status == 200:
+                            gen_json = await resp.json()
+                            translated_text = gen_json["choices"][0]["message"]["content"]
+                            success = True
+                            print(f"CodeCraft translation SUCCESS with model {model_name}")
+                            break
+                        else:
+                            err_body = await resp.text()
+                            print(f"CodeCraft model {model_name} returned status {resp.status}: {err_body[:120]}")
+                except Exception as cc_err:
+                    print(f"CodeCraft model {model_name} error: {cc_err}")
+                    continue
+        if not success or not translated_text:
+            raise Exception("CodeCraft translation failed across all available models.")
+    else:
+        payload = {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt}
+                    ]
+                }
+            ]
+        }
         
-    gen_json = json.loads(gen_text)
-    translated_text = gen_json["candidates"][0]["content"]["parts"][0]["text"]
+        headers = {
+            "X-goog-api-key": clean_key,
+            "Content-Type": "application/json"
+        }
+        timeout_gen = aiohttp.ClientTimeout(total=120, sock_read=120)
+        
+        models_to_try = [
+            "gemini-3.5-flash-lite",
+            "gemini-flash-lite-latest",
+            "gemini-3.1-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-3.5-flash",
+            "gemini-flash-latest"
+        ]
+        
+        gen_text = ""
+        success = False
+        
+        async with aiohttp.ClientSession() as session:
+            for model_name in models_to_try:
+                generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+                print(f"Requesting translation via REST with model {model_name}...")
+                try:
+                    async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
+                        gen_text = await resp.text()
+                        if resp.status == 200:
+                            success = True
+                            print(f"Translation SUCCESS with model {model_name}")
+                            break
+                        elif resp.status in [503, 429, 404]:
+                            print(f"Model {model_name} returned status {resp.status}. Trying next available model...")
+                            continue
+                except Exception as post_err:
+                    print(f"Model {model_name} request error: {post_err}")
+                    continue
+                            
+        if not success:
+            raise Exception(f"Translation failed: {gen_text}")
+            
+        gen_json = json.loads(gen_text)
+        translated_text = gen_json["candidates"][0]["content"]["parts"][0]["text"]
     
     # Clean markdown formatting if any
     if translated_text.strip().startswith("```"):
@@ -2404,7 +2453,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # Direct API Key paste auto-save (supports direct paste or key embedded anywhere in text)
     elif update.message.text and not update.message.text.startswith("/"):
-        key_match = re.search(r'(AIza[0-9A-Za-z\-_]{20,50}|AQ\.[0-9A-Za-z\-_]{20,80})', update.message.text)
+        key_match = re.search(r'(AIza[0-9A-Za-z\-_]{20,50}|AQ\.[0-9A-Za-z\-_]{20,80}|cc_[0-9A-Za-z\-_]{20,80})', update.message.text)
         if key_match:
             matched = True
             raw_key = key_match.group(1).strip()
@@ -2536,6 +2585,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             update_user_quota(user_id, 0, current_date)
             
         custom_key = db_user.get("custom_api_key")
+        if not (custom_key and custom_key.strip()):
+            custom_key = DEFAULT_SYSTEM_API_KEY
+            
         if not (custom_key and custom_key.strip()):
             await query.message.reply_text(
                 "⚠️ **សូមកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងជាមុនសិន!**\n\n"
@@ -2731,6 +2783,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             update_user_quota(user_id, 0, current_date)
             
         custom_key = db_user.get("custom_api_key")
+        if not (custom_key and custom_key.strip()):
+            custom_key = DEFAULT_SYSTEM_API_KEY
+
         if not (custom_key and custom_key.strip()):
             await query.message.reply_text(
                 "⚠️ **សូមកំណត់ API Key ផ្ទាល់ខ្លួនរបស់បងជាមុនសិន!**\n\n"
@@ -3273,11 +3328,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.2.0-edgetts-7.3.1"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.3.0-codecraft-100m-support"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.2.0-edgetts-7.3.1", "edge_tts": "7.3.1", "threads": "0", "timeout": 180}
+    return {"version": "2.3.0-codecraft-100m-support", "edge_tts": "7.3.1", "codecraft": "enabled"}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
