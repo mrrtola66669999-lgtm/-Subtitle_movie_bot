@@ -1661,7 +1661,7 @@ def download_kuaishou_video(url, output_path):
                         'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 16_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.0 Mobile/15E148 Safari/604.1'
                     }
                     req = urllib.request.Request(direct_url, headers=headers)
-                    with urllib.request.urlopen(req, timeout=30) as response, open(output_path, 'wb') as out_file:
+                    with urllib.request.urlopen(req, timeout=60) as response, open(output_path, 'wb') as out_file:
                         shutil.copyfileobj(response, out_file)
                     if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
                         print("Direct download complete.")
@@ -1692,10 +1692,10 @@ def download_kuaishou_video(url, output_path):
         # Filter non-ascii characters from print
         safe_url = url.encode('ascii', errors='replace').decode('ascii')
         print(f"Running yt-dlp to download video from: {safe_url}")
-        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90)
+        subprocess.run(cmd, check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=300)
         return os.path.exists(output_path) and os.path.getsize(output_path) > 0
     except subprocess.TimeoutExpired:
-        print("yt-dlp download failed: Command timed out after 90 seconds.")
+        print("yt-dlp download failed: Command timed out after 300 seconds.")
         return False
     except subprocess.CalledProcessError as e:
         stderr_str = e.stderr.decode('utf-8', errors='replace').encode('ascii', errors='replace').decode('ascii') if e.stderr else str(e)
@@ -1747,9 +1747,9 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
     }
     metadata = {"file": {"display_name": "audio_dialogue"}}
     
-    # Configure connection and read timeouts for long audio files (up to 10 minutes)
-    timeout_start = aiohttp.ClientTimeout(total=45)
-    timeout_upload = aiohttp.ClientTimeout(total=180)
+    # Configure connection and read timeouts for long audio files (up to 20 minutes)
+    timeout_start = aiohttp.ClientTimeout(total=60)
+    timeout_upload = aiohttp.ClientTimeout(total=240)
     
     file_name = None
     try:
@@ -1784,7 +1784,7 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             get_url = f"https://generativelanguage.googleapis.com/v1beta/{file_name}"
             print("Waiting for audio processing to become ACTIVE...")
             timeout_poll = aiohttp.ClientTimeout(total=30)
-            for attempt in range(45):
+            for attempt in range(60):
                 async with session.get(get_url, headers={"X-goog-api-key": clean_key}, timeout=timeout_poll) as resp:
                     if resp.status == 200:
                         status_json = json.loads(await resp.text())
@@ -1840,7 +1840,10 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
                             }
                         ]
                     }
-                ]
+                ],
+                "generationConfig": {
+                    "maxOutputTokens": 8192
+                }
             }
             
             headers = {
@@ -1849,7 +1852,7 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             }
             print("Requesting transcription & translation via REST...")
             
-            timeout_gen = aiohttp.ClientTimeout(total=120, sock_read=120)
+            timeout_gen = aiohttp.ClientTimeout(total=240, sock_read=240)
             
             # Resilient models list: prioritize ultra-reliable, high-quota flash-lite models
             models_to_try = [
@@ -1994,11 +1997,12 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
             for model_name in cc_models:
                 cc_payload = {
                     "model": model_name,
-                    "messages": [{"role": "user", "content": prompt}]
+                    "messages": [{"role": "user", "content": prompt}],
+                    "max_tokens": 8192
                 }
                 print(f"Requesting CodeCraft translation via REST with model {model_name}...")
                 try:
-                    async with session.post(cc_url, headers=cc_headers, json=cc_payload, timeout=aiohttp.ClientTimeout(total=45)) as resp:
+                    async with session.post(cc_url, headers=cc_headers, json=cc_payload, timeout=aiohttp.ClientTimeout(total=180, sock_read=180)) as resp:
                         if resp.status == 200:
                             gen_json = await resp.json()
                             translated_text = gen_json["choices"][0]["message"]["content"]
@@ -2021,14 +2025,17 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
                         {"text": prompt}
                     ]
                 }
-            ]
+            ],
+            "generationConfig": {
+                "maxOutputTokens": 8192
+            }
         }
         
         headers = {
             "X-goog-api-key": clean_key,
             "Content-Type": "application/json"
         }
-        timeout_gen = aiohttp.ClientTimeout(total=120, sock_read=120)
+        timeout_gen = aiohttp.ClientTimeout(total=180, sock_read=180)
         
         models_to_try = [
             "gemini-3.5-flash-lite",
@@ -2214,12 +2221,12 @@ async def process_video_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
     try:
         await video_file.download_to_drive(video_path)
         
-        # Check video duration
+        # Check video duration (increased to 20 minutes)
         video_duration = get_video_duration(video_path)
-        if video_duration > 600:
+        if video_duration > 1260:
             if os.path.exists(video_path):
                 os.remove(video_path)
-            await status_msg.edit_text("⚠️ វីដេអូរបស់បងមានប្រវែងលើសពី ១០ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ១០ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
+            await status_msg.edit_text("⚠️ វីដេអូរបស់បងមានប្រវែងលើសពី ២០ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ២០ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
             return
             
         user_data[user_id]["video"] = video_path
@@ -2422,12 +2429,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         download_success = await asyncio.to_thread(download_kuaishou_video, url, video_path)
         
         if download_success:
-            # Check video duration (increased to 10 minutes / 600 seconds)
+            # Check video duration (increased to 20 minutes / 1200 seconds with tolerance)
             video_duration = get_video_duration(video_path)
-            if video_duration > 600:
+            if video_duration > 1260:
                 if os.path.exists(video_path):
                     os.remove(video_path)
-                await status_msg.edit_text("⚠️ វីដេអូនៅក្នុង Link របស់បងមានប្រវែងលើសពី ១០ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ១០ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
+                await status_msg.edit_text("⚠️ វីដេអូនៅក្នុង Link របស់បងមានប្រវែងលើសពី ២០ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ២០ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
                 return
                 
             user_data[user_id]["video"] = video_path
@@ -3328,11 +3335,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.3.0-codecraft-100m-support"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.4.0-20min-video-support"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.3.0-codecraft-100m-support", "edge_tts": "7.3.1", "codecraft": "enabled"}
+    return {"version": "2.4.0-20min-video-support", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
