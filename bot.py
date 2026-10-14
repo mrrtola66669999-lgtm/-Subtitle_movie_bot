@@ -1735,6 +1735,93 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
     file_size = os.path.getsize(upload_path)
     clean_key = api_key.strip().strip('"').strip("' ")
     
+    prompt = (
+        "You are an expert audio translator, Khmer subtitle generator, and voice gender classifier.\n"
+        "Listen to the attached audio file (which contains Chinese/foreign dialogue) and produce a fully translated Khmer SubRip (.srt) subtitle file.\n\n"
+        "CRITICAL MANDATORY INSTRUCTIONS:\n"
+        "1. 100% KHMER TRANSLATION ONLY: Every single line of spoken dialogue MUST be translated into natural, conversational, and fluent Khmer language (ភាសាខ្មែរ / អក្សរខ្មែរ).\n"
+        "   - ABSOLUTELY DO NOT output any Chinese characters (中文 / 汉字), Pinyin, English, or foreign scripts in the subtitle dialogue!\n"
+        "   - DO NOT transcribe in original Chinese. You MUST translate everything into Khmer script.\n"
+        "2. GENDER TAGGING PER LINE:\n"
+        "   - Analyze the speaker's voice pitch and tone for each dialogue block.\n"
+        "   - If the speaker is Male, start the text with '(ប្រុស) '.\n"
+        "   - If the speaker is Female, start the text with '(ស្រី) '.\n"
+        "   - Every subtitle line MUST start with '(ប្រុស) ' or '(ស្រី) '.\n"
+        "3. ACCURATE TIMING:\n"
+        "   - Subtitle timecodes must match the exact timestamps of the speech in the audio.\n"
+        "4. FORMAT:\n"
+        "   - Output strictly in valid SubRip (.srt) format starting immediately with index '1'.\n"
+        "   - Do NOT wrap in markdown code fences.\n\n"
+        "Example of expected output:\n"
+        "1\n"
+        "00:00:01,230 --> 00:00:03,500\n"
+        "(ស្រី) សួស្តីលោកប្រុស តើអ្នកសុខសប្បាយជាទេ?\n\n"
+        "2\n"
+        "00:00:03,600 --> 00:00:05,800\n"
+        "(ប្រុស) បាទ ខ្ញុំសុខសប្បាយធម្មតាទេ ចុះអ្នកវិញ?\n"
+    )
+
+    # --- Engine 1: CodeCraft API with input_audio ---
+    if clean_key.startswith("cc_"):
+        try:
+            import base64
+            with open(upload_path, 'rb') as f:
+                audio_b64 = base64.b64encode(f.read()).decode()
+                
+            cc_url = "https://codecraftapi.com/v1/chat/completions"
+            cc_headers = {
+                "Authorization": f"Bearer {clean_key}",
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+                "Content-Type": "application/json"
+            }
+            cc_models = ["gemini-3.7-flash", "gemini-3.6-flash"]
+            timeout_cc = aiohttp.ClientTimeout(total=300, sock_read=300)
+            
+            async with aiohttp.ClientSession() as session:
+                for model_name in cc_models:
+                    cc_payload = {
+                        "model": model_name,
+                        "messages": [
+                            {
+                                "role": "user",
+                                "content": [
+                                    {"type": "text", "text": prompt},
+                                    {"type": "input_audio", "input_audio": {"data": audio_b64, "format": "mp3"}}
+                                ]
+                            }
+                        ],
+                        "max_tokens": 8192
+                    }
+                    print(f"Requesting CodeCraft audio transcription with model {model_name}...")
+                    try:
+                        async with session.post(cc_url, headers=cc_headers, json=cc_payload, timeout=timeout_cc) as resp:
+                            if resp.status == 200:
+                                gen_json = await resp.json()
+                                srt_text = gen_json["choices"][0]["message"]["content"]
+                                if srt_text and len(srt_text.strip()) > 0:
+                                    print(f"CodeCraft audio transcription SUCCESS with model {model_name}")
+                                    srt_text = srt_text.strip()
+                                    if srt_text.startswith("```"):
+                                        lines = srt_text.splitlines()
+                                        if lines[0].startswith("```"):
+                                            lines = lines[1:]
+                                        if lines and lines[-1].strip() == "```":
+                                            lines = lines[:-1]
+                                        srt_text = "\n".join(lines).strip()
+                                    return srt_text
+                            else:
+                                err_body = await resp.text()
+                                print(f"CodeCraft model {model_name} returned status {resp.status}: {err_body[:150]}")
+                    except Exception as cc_e:
+                        print(f"CodeCraft model {model_name} error: {cc_e}")
+                        continue
+            raise Exception("CodeCraft audio transcription failed across all available models.")
+        finally:
+            if temp_opt_path and os.path.exists(temp_opt_path):
+                try: os.remove(temp_opt_path)
+                except Exception: pass
+
+    # --- Engine 2: Google Gemini REST API ---
     # 1. Start Resumable Upload with standard X-goog-api-key header
     start_url = "https://generativelanguage.googleapis.com/upload/v1beta/files"
     start_headers = {
@@ -1925,13 +2012,9 @@ async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list
     last_error = None
     for api_key, is_admin in keys_to_try:
         try:
-            gemini_key_for_audio = api_key
-            if api_key.startswith("cc_"):
-                gemini_key_for_audio = os.getenv("GEMINI_API_KEY") or "AQ.Ab8RN6LDGJqPMIHe2VWpMiFGPobxLqvbGWwKCUqZwEU-NaEqxQ"
-                
-            key_end = gemini_key_for_audio[-6:] if len(gemini_key_for_audio) > 6 else ""
-            print(f"Attempting Gemini transcription using API key ending in ...{key_end}, is_admin={is_admin}")
-            srt_text = await transcribe_audio_to_srt(mp3_path, gemini_key_for_audio, is_admin)
+            key_end = api_key[-6:] if len(api_key) > 6 else ""
+            print(f"Attempting transcription using API key ending in ...{key_end}, is_admin={is_admin}")
+            srt_text = await transcribe_audio_to_srt(mp3_path, api_key, is_admin)
             if srt_text and len(srt_text.strip()) > 0:
                 # Check if output contains Chinese or foreign non-Khmer text (CJK Unified Ideographs: \u4e00-\u9fff)
                 if re.search(r'[\u4e00-\u9fff]', srt_text):
@@ -1943,12 +2026,12 @@ async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list
                             print("Auto-translation of Chinese SRT to Khmer successful.")
                     except Exception as trans_err:
                         print(f"Auto-translation fallback error: {trans_err}")
-                print(f"Gemini transcription successful using API key ending in ...{key_end}")
+                print(f"Transcription successful using API key ending in ...{key_end}")
                 return srt_text, api_key, is_admin
         except Exception as e:
             last_error = e
             key_end = api_key[-6:] if len(api_key) > 6 else ""
-            print(f"Gemini transcription failed with key ending in ...{key_end}: {e}")
+            print(f"Transcription failed with key ending in ...{key_end}: {e}")
             # Continue to next key in pool
             continue
             
@@ -2809,6 +2892,8 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             return
             
         keys_to_try = [(custom_key.strip(), False)]
+        if custom_key.strip() != DEFAULT_SYSTEM_API_KEY:
+            keys_to_try.append((DEFAULT_SYSTEM_API_KEY, True))
                 
         original_mp3_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_bgm.mp3")
         if not os.path.exists(original_mp3_path):
@@ -2923,12 +3008,10 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 with open(auto_srt_path, "w", encoding="utf-8") as srt_file:
                     srt_file.write(srt_text)
                     
-                if is_admin_used:
-                    new_count = usage_count + 1
-                    update_user_quota(user_id, new_count, current_date)
+                if is_admin_used or (custom_key and custom_key.startswith("cc_")):
                     caption_text = (
                         f"📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**\n"
-                        f"*(ថ្ងៃនេះបងប្រើអស់ {new_count}/7 ដង | ថ្ងៃស្អែកបងអាចបន្តប្រើកូតាឥតគិតថ្លៃបានឡើងវិញបាទ)*"
+                        f"*(ដំណើរការដោយ CodeCraft API 100M Tokens Plan)*"
                     )
                 else:
                     caption_text = (
@@ -3335,11 +3418,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.4.0-20min-video-support"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.5.0-codecraft-full-audio-srt"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.4.0-20min-video-support", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
+    return {"version": "2.5.0-codecraft-full-audio-srt", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
