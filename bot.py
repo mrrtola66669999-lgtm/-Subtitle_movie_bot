@@ -310,7 +310,7 @@ async def generate_voice_file(text, voice, output_path, rate="+0%"):
         ]
         subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
-            return True
+            return False  # Generated silence fallback, mark as False (not real voice)
     except Exception as silent_err:
         print(f"Failed to generate silence fallback: {silent_err}")
 
@@ -1280,10 +1280,18 @@ async def process_dubbing(user_id):
         default_voice = user_data[user_id].get("default_voice", "female")
         sem = asyncio.Semaphore(4)
         
+        successful_clips = 0
+        total_clips = 0
+        
         async def generate_voice_worker(clean_text, voice, clip_path, rate):
+            nonlocal successful_clips, total_clips
             async with sem:
                 await asyncio.sleep(0.02)
-                return await generate_voice_file(clean_text, voice, clip_path, rate)
+                res = await generate_voice_file(clean_text, voice, clip_path, rate)
+                total_clips += 1
+                if res:
+                    successful_clips += 1
+                return res
                 
         tasks = []
         for i, sub in enumerate(subtitles):
@@ -1312,6 +1320,8 @@ async def process_dubbing(user_id):
             
         if tasks:
             await asyncio.gather(*tasks)
+            if total_clips > 0 and successful_clips == 0:
+                raise Exception("❌ មិនអាចបង្កើតសំឡេងបានទេ (សេវាសំឡេង AI មិនឆ្លើយតប)។ សូមព្យាយាមម្តងទៀត!")
         
         # 3. Mix timeline using Pydub
         video_duration = get_video_duration(video_path)
@@ -1394,6 +1404,7 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
 
         # Progress tracking variables
         completed_tts = 0
+        successful_tts = 0
         total_tts = len(subtitles_to_generate)
         last_percent = 0
         
@@ -1401,11 +1412,13 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
         sem = asyncio.Semaphore(4)
         
         async def generate_voice_with_progress(text, voice, path, rate="+0%"):
-            nonlocal completed_tts, last_percent
+            nonlocal completed_tts, last_percent, successful_tts
             async with sem:
                 await asyncio.sleep(0.02)
                 success = await generate_voice_file(text, voice, path, rate=rate)
-                if not success:
+                if success:
+                    successful_tts += 1
+                else:
                     # If silence fallback was successfully written to path, allow it to continue
                     if not (os.path.exists(path) and os.path.getsize(path) > 0):
                         raise Exception(f"ជំនាន់សំឡេងបរាជ័យលើអត្ថបទ៖ '{text}' (សូមព្យាយាមម្តងទៀត)")
@@ -1456,6 +1469,8 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
             
         if tasks:
             await asyncio.gather(*tasks)
+            if total_tts > 0 and successful_tts == 0:
+                raise Exception("❌ មិនអាចបង្កើតសំឡេងបានទេ (សេវាសំឡេង AI មិនឆ្លើយតប)។ សូមព្យាយាមម្តងទៀតនៅពេលបន្តិចក្រោយ!")
         
         # Update progress to 80% for Mixing timeline stage
         if query and voice_label:
@@ -3258,11 +3273,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.1.0-optimized-threads0"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.2.0-edgetts-7.3.1"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.1.0-optimized-threads0", "threads": "0", "timeout": 180}
+    return {"version": "2.2.0-edgetts-7.3.1", "edge_tts": "7.3.1", "threads": "0", "timeout": 180}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
