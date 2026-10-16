@@ -3500,11 +3500,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.7.0-audio-size-safeguard"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.7.1-always-awake-safeguard"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.7.0-audio-size-safeguard", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
+    return {"version": "2.7.1-always-awake-safeguard", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
@@ -3831,6 +3831,25 @@ def run_health_check_server():
     print(f"Starting webhook and health check server on port {port}...")
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
 
+def keep_alive_worker():
+    """Pings the public Render service every 9 minutes to prevent instance idle sleep."""
+    import time
+    import urllib.request
+    
+    # Wait 2 minutes after startup before first ping
+    time.sleep(120)
+    service_url = os.environ.get("RENDER_EXTERNAL_URL") or "https://subtitle-movie-bot-pnok.onrender.com"
+    ping_url = f"{service_url.rstrip('/')}/ping"
+    
+    while True:
+        try:
+            req = urllib.request.Request(ping_url, headers={"User-Agent": "RenderKeepAlive/1.0"})
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                print(f"Keep-alive ping to {ping_url} successful (status: {resp.status}).")
+        except Exception as e:
+            print(f"Keep-alive ping warning: {e}")
+        time.sleep(540) # Ping every 9 minutes (Render sleeps after 15 minutes)
+
 async def post_init(application: Application) -> None:
     description_text = (
         "🤖 ស្វាគមន៍មកកាន់ប្រព័ន្ធសម្រាយសំឡេងភាពយន្តដោយស្វ័យប្រវត្តិ (Khmer Dubbing Bot)!\n\n"
@@ -4137,8 +4156,9 @@ def main():
     application = Application.builder().token(BOT_TOKEN).request(request_client).post_init(post_init).concurrent_updates(True).build()
     global_application = application
     
-    # Start health check server for Render Web Service compatibility
+    # Start health check server and keep-alive worker for Render Web Service compatibility
     threading.Thread(target=run_health_check_server, daemon=True).start()
+    threading.Thread(target=keep_alive_worker, daemon=True).start()
     
     # Handlers
     application.add_handler(CommandHandler("start", start))
