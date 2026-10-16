@@ -71,6 +71,7 @@ from pydub import AudioSegment
 load_dotenv()
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or "8826256703:AAED8Z-iIMW9UJxc7YpSMOta8gKXtiMchHQ"
 DEFAULT_SYSTEM_API_KEY = os.getenv("DEFAULT_SYSTEM_API_KEY") or "cc_EoCiGSq3gdSlLuBEhZlpxeARBQyqGXkxpffPNNRElLmpPHaA"
+BACKUP_GEMINI_API_KEY = os.getenv("BACKUP_GEMINI_API_KEY") or "AQ.Ab8RN6Jh9Uh7W8zgaow5SzCLG9AjeF-4NE3BarF2ulpwYMF43g"
 
 # Temporary directories configuration
 DOWNLOAD_DIR = "temp_files"
@@ -1815,11 +1816,11 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
                     except Exception as cc_e:
                         print(f"CodeCraft model {model_name} error: {cc_e}")
                         continue
-            raise Exception("CodeCraft audio transcription failed across all available models.")
-        finally:
-            if temp_opt_path and os.path.exists(temp_opt_path):
-                try: os.remove(temp_opt_path)
-                except Exception: pass
+            print("CodeCraft audio transcription unavailable across all models. Falling back to Google Gemini REST API...")
+        except Exception as cc_all_e:
+            print(f"CodeCraft audio transcription exception: {cc_all_e}. Falling back to Google Gemini REST API...")
+            
+        clean_key = BACKUP_GEMINI_API_KEY
 
     # --- Engine 2: Google Gemini REST API ---
     # 1. Start Resumable Upload with standard X-goog-api-key header
@@ -2098,9 +2099,18 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
                 except Exception as cc_err:
                     print(f"CodeCraft model {model_name} error: {cc_err}")
                     continue
-        if not success or not translated_text:
-            raise Exception("CodeCraft translation failed across all available models.")
-    else:
+        if success and translated_text:
+            if translated_text.strip().startswith("```"):
+                lines = translated_text.strip().split("\n")
+                if lines[0].startswith("```"):
+                    lines = lines[1:]
+                if lines[-1].startswith("```"):
+                    lines = lines[:-1]
+                translated_text = "\n".join(lines)
+            return translated_text.strip()
+        else:
+            print("CodeCraft translation unavailable, falling back to Google Gemini REST API...")
+            clean_key = BACKUP_GEMINI_API_KEY
         payload = {
             "contents": [
                 {
@@ -2215,7 +2225,7 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
         if not extracted_successfully:
             try:
                 copy_cmd = ["ffmpeg", "-y", "-threads", "0", "-i", video_path, "-vn", "-c:a", "copy", original_mp3_path]
-                await asyncio.to_thread(subprocess.run, copy_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+                await asyncio.to_thread(subprocess.run, copy_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
                 if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
                     extracted_successfully = True
             except Exception as e2:
@@ -2225,7 +2235,7 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
         if not extracted_successfully:
             try:
                 mono_cmd = ["ffmpeg", "-y", "-threads", "0", "-i", video_path, "-vn", "-ac", "1", "-acodec", "libmp3lame", "-b:a", "64k", original_mp3_path]
-                await asyncio.to_thread(subprocess.run, mono_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+                await asyncio.to_thread(subprocess.run, mono_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
                 if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
                     extracted_successfully = True
             except Exception as e3:
@@ -3418,11 +3428,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.5.0-codecraft-full-audio-srt"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.6.0-bulletproof-dual-fallback"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.5.0-codecraft-full-audio-srt", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
+    return {"version": "2.6.0-bulletproof-dual-fallback", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
