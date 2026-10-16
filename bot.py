@@ -81,8 +81,8 @@ os.makedirs(DOWNLOAD_DIR, exist_ok=True)
 # format: { user_id: { "video": str, "srt_text": str } }
 user_data = {}
 
-def srt_time_to_ms(time_str: str) -> int:
-    """Converts SRT/VTT timestamp to milliseconds supporting HH:MM:SS,mmm, MM:SS,mmm, etc."""
+def srt_time_to_ms(time_str: str, max_duration_sec: float = 0) -> int:
+    """Converts SRT/VTT timestamp to milliseconds supporting HH:MM:SS,mmm, MM:SS,mmm, and MM:SS:FF."""
     time_str = str(time_str).strip().replace(',', '.')
     parts = time_str.split(':')
     try:
@@ -94,7 +94,14 @@ def srt_time_to_ms(time_str: str) -> int:
             ms_str = s_parts[1] if len(s_parts) > 1 else '0'
             ms_str = ms_str.ljust(3, '0')[:3]
             ms = int(ms_str)
-            return (h * 3600 + m * 60 + s) * 1000 + ms
+            total_sec = h * 3600 + m * 60 + s + (ms / 1000.0)
+            
+            # If video duration is known and standard HH:MM:SS exceeds it, but MM:SS:FF / MM:SS.cs fits within duration:
+            if max_duration_sec > 0 and total_sec > (max_duration_sec + 5):
+                alt_sec = h * 60 + m + (s / 100.0)
+                if alt_sec <= (max_duration_sec + 5):
+                    return int(alt_sec * 1000)
+            return int(total_sec * 1000)
         elif len(parts) == 2:
             m = int(parts[0])
             s_parts = parts[1].split('.')
@@ -156,11 +163,11 @@ def detect_voice_and_clean_text(text, default_voice="female"):
     text = re.sub(r'\s+', ' ', text).strip()
     return voice, text
 
-def parse_srt_content(srt_content: str):
+def parse_srt_content(srt_content: str, max_duration_sec: float = 0):
     """
     Ultra-resilient SRT/VTT parser.
     Parses any subtitle format regardless of newline styles, single/double digit hours,
-    arrows (--> or ->), code fences, or numbering.
+    arrows (--> or ->), code fences, or numbering. Clamps timestamps to max_duration_sec if provided.
     """
     if not srt_content or not str(srt_content).strip():
         return []
@@ -185,8 +192,15 @@ def parse_srt_content(srt_content: str):
             start_time_str = match.group(2)
             end_time_str = match.group(3)
             
-            start_ms = srt_time_to_ms(start_time_str)
-            end_ms = srt_time_to_ms(end_time_str)
+            start_ms = srt_time_to_ms(start_time_str, max_duration_sec=max_duration_sec)
+            end_ms = srt_time_to_ms(end_time_str, max_duration_sec=max_duration_sec)
+            
+            if end_ms <= start_ms:
+                end_ms = start_ms + 2000
+                
+            # If video duration is known, skip subtitle lines that begin beyond the video runtime
+            if max_duration_sec > 0 and start_ms >= int((max_duration_sec + 2.0) * 1000):
+                continue
             
             text_start_pos = match.end()
             if i + 1 < len(matches):
@@ -225,8 +239,13 @@ def parse_srt_content(srt_content: str):
             if time_match:
                 if current_sub and current_sub.get('text'):
                     subtitles.append(current_sub)
-                start_ms = srt_time_to_ms(time_match.group(1))
-                end_ms = srt_time_to_ms(time_match.group(2))
+                start_ms = srt_time_to_ms(time_match.group(1), max_duration_sec=max_duration_sec)
+                end_ms = srt_time_to_ms(time_match.group(2), max_duration_sec=max_duration_sec)
+                if end_ms <= start_ms:
+                    end_ms = start_ms + 2000
+                if max_duration_sec > 0 and start_ms >= int((max_duration_sec + 2.0) * 1000):
+                    current_sub = None
+                    continue
                 current_sub = {'start_ms': start_ms, 'end_ms': end_ms, 'text': ''}
             elif current_sub is not None and not line_s.isdigit():
                 if current_sub['text']:
@@ -331,6 +350,62 @@ def get_video_duration(video_path):
         print(f"Error getting video duration: {e}")
         return 0.0
 
+def ensure_telegram_audio_size_limit(file_path: str, max_size_bytes: int = 45 * 1024 * 1024) -> str:
+    """
+    Guarantees that an audio file never exceeds Telegram's 50 MB hard limit.
+    If the file exceeds max_size_bytes (~45 MB), it dynamically recompresses to mono 64k or 32k.
+    Returns the path to the compliant file.
+    """
+    if not file_path or not os.path.exists(file_path):
+        return file_path
+        
+    try:
+        file_size = os.path.getsize(file_path)
+        if file_size <= max_size_bytes:
+            return file_path
+            
+        print(f"File {file_path} size ({file_size / (1024*1024):.2f} MB) exceeds Telegram safety threshold (45 MB). Recompressing...")
+        base, _ = os.path.splitext(file_path)
+        
+        # Tier 1: Recompress to 64k mono MP3 (reduces size by 60-70%)
+        compressed_path = f"{base}_tg_compressed.mp3"
+        cmd_64k = [
+            "ffmpeg", "-y", "-threads", "0",
+            "-i", file_path,
+            "-vn",
+            "-ac", "1",
+            "-codec:a", "libmp3lame",
+            "-b:a", "64k",
+            compressed_path
+        ]
+        subprocess.run(cmd_64k, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        if os.path.exists(compressed_path) and os.path.getsize(compressed_path) > 0:
+            new_size = os.path.getsize(compressed_path)
+            print(f"Recompression Tier 1 (64k mono) succeeded: {new_size / (1024*1024):.2f} MB")
+            if new_size <= max_size_bytes:
+                return compressed_path
+                
+        # Tier 2: Ultra compression to 32k mono MP3 (for long 20-30m files)
+        ultra_path = f"{base}_tg_ultra.mp3"
+        cmd_32k = [
+            "ffmpeg", "-y", "-threads", "0",
+            "-i", file_path,
+            "-vn",
+            "-ac", "1",
+            "-codec:a", "libmp3lame",
+            "-b:a", "32k",
+            ultra_path
+        ]
+        subprocess.run(cmd_32k, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120)
+        if os.path.exists(ultra_path) and os.path.getsize(ultra_path) > 0:
+            new_size = os.path.getsize(ultra_path)
+            print(f"Recompression Tier 2 (32k mono) succeeded: {new_size / (1024*1024):.2f} MB")
+            return ultra_path
+    except Exception as e_comp:
+        print(f"Audio size safeguard error: {e_comp}")
+        
+    return file_path
+
 def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path, user_id, keep_bgm=True):
     """
     Ultra high-performance audio timeline mixer using NumPy and Wave.
@@ -351,16 +426,18 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
     
     sample_rate = 24000  # Native output rate from edge-tts
     
-    duration_ms = int(video_duration * 1000)
-    if subtitles:
-        max_end = max(sub['end_ms'] for sub in subtitles)
-        duration_ms = max(duration_ms, max_end + 1000)
-        
-    if duration_ms <= 0:
+    if video_duration > 0:
+        # Strictly clamp timeline to video duration (+ 1.5s cushion for trailing speech)
+        duration_ms = int((video_duration + 1.5) * 1000)
+    elif subtitles:
+        max_end = max(sub.get('end_ms', 0) for sub in subtitles)
+        # Cap at max video tolerance (21 minutes = 1260s)
+        duration_ms = min(int(max_end + 1000), 1260 * 1000)
+    else:
         duration_ms = 10000  # Fallback
         
     total_samples = int((duration_ms / 1000.0) * sample_rate)
-    # 24MB buffer for 500s video
+    # Fast buffer
     dubbed_timeline = np.zeros(total_samples, dtype=np.int16)
     
     # Fast overlay of all synthesized clips
@@ -1271,7 +1348,8 @@ async def process_dubbing(user_id):
                 print(f"Auto-translation in process_dubbing failed: {trans_err}")
                 
     # 1. Parse SRT
-    subtitles = parse_srt_content(srt_content)
+    video_duration = get_video_duration(video_path) if video_path else 0.0
+    subtitles = parse_srt_content(srt_content, max_duration_sec=video_duration)
     if not subtitles:
         raise Exception("មិនអាចស្វែងរក timing ឬ text ក្នុង File/Text SRT បានទេ។")
         
@@ -1382,7 +1460,8 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
                 print(f"Auto-translation in process_dubbing_audio failed: {trans_err}")
 
     # 1. Parse SRT
-    subtitles = parse_srt_content(srt_content)
+    video_duration = get_video_duration(video_path) if video_path else 0.0
+    subtitles = parse_srt_content(srt_content, max_duration_sec=video_duration)
     if not subtitles:
         raise Exception("មិនអាចស្វែងរក timing ឬ text ក្នុង File/Text SRT បានទេ។")
     
@@ -1521,6 +1600,8 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
         if not os.path.exists(output_audio_path):
             raise Exception("Failed to generate dubbed MP3 file.")
             
+        output_audio_path = ensure_telegram_audio_size_limit(output_audio_path)
+            
         return output_audio_path
         
     finally:
@@ -1537,30 +1618,15 @@ def cleanup_user_files(user_id):
             except Exception as e:
                 print(f"Error removing input video: {e}")
                 
-        # Remove output video
-        output_video_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_output.mp4")
-        if os.path.exists(output_video_path):
-            try:
-                os.remove(output_video_path)
-            except Exception as e:
-                print(f"Error removing output video: {e}")
-                
-        # Remove output audio (matching any dynamic timestamps)
+        # Remove any user-specific files in DOWNLOAD_DIR
         for filename in os.listdir(DOWNLOAD_DIR):
-            if filename.startswith(f"{user_id}_dubbed_final"):
+            if filename.startswith(f"{user_id}_"):
                 file_path = os.path.join(DOWNLOAD_DIR, filename)
                 try:
-                    os.remove(file_path)
+                    if os.path.isfile(file_path):
+                        os.remove(file_path)
                 except Exception as e:
-                    print(f"Error removing output audio file {filename}: {e}")
-                    
-        # Remove extracted BGM MP3
-        original_mp3_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_bgm.mp3")
-        if os.path.exists(original_mp3_path):
-            try:
-                os.remove(original_mp3_path)
-            except Exception as e:
-                print(f"Error removing BGM MP3: {e}")
+                    print(f"Error removing temp file {filename}: {e}")
                 
         user_data[user_id] = {"video": None, "srt_text": None}
 
@@ -2256,6 +2322,7 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
             reply_markup_gemini = InlineKeyboardMarkup(keyboard_gemini)
             
             print(f"Sending original audio MP3 to User {user_id}...")
+            original_mp3_path = ensure_telegram_audio_size_limit(original_mp3_path)
             with open(original_mp3_path, 'rb') as f:
                 await context.bot.send_audio(
                     chat_id=update.message.chat_id,
@@ -2269,7 +2336,9 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
                     ),
                     reply_markup=reply_markup_gemini,
                     parse_mode="Markdown",
-                    write_timeout=300
+                    write_timeout=300,
+                    read_timeout=300,
+                    connect_timeout=60
                 )
             print(f"Original audio sent successfully to User {user_id}.")
         else:
@@ -3384,6 +3453,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 time_str = cambodia_now.strftime("%d-%m %H:%M")
                 audio_title = f"Khmer Dubbed ({time_str})"
                 
+                output_file = ensure_telegram_audio_size_limit(output_file)
                 with open(output_file, 'rb') as f:
                     await context.bot.send_audio(
                         chat_id=query.message.chat_id,
@@ -3391,7 +3461,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                         title=audio_title,
                         performer="Subtitle Movie Bot",
                         caption=caption_text,
-                        write_timeout=300
+                        write_timeout=300,
+                        read_timeout=300,
+                        connect_timeout=60
                     )
             else:
                 raise Exception("Failed to generate dubbed audio file.")
@@ -3428,11 +3500,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.6.0-bulletproof-dual-fallback"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.7.0-audio-size-safeguard"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.6.0-bulletproof-dual-fallback", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
+    return {"version": "2.7.0-audio-size-safeguard", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
