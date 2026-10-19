@@ -197,10 +197,6 @@ def parse_srt_content(srt_content: str, max_duration_sec: float = 0):
             
             if end_ms <= start_ms:
                 end_ms = start_ms + 2000
-                
-            # If video duration is known, skip subtitle lines that begin beyond the video runtime
-            if max_duration_sec > 0 and start_ms >= int((max_duration_sec + 2.0) * 1000):
-                continue
             
             text_start_pos = match.end()
             if i + 1 < len(matches):
@@ -243,9 +239,6 @@ def parse_srt_content(srt_content: str, max_duration_sec: float = 0):
                 end_ms = srt_time_to_ms(time_match.group(2), max_duration_sec=max_duration_sec)
                 if end_ms <= start_ms:
                     end_ms = start_ms + 2000
-                if max_duration_sec > 0 and start_ms >= int((max_duration_sec + 2.0) * 1000):
-                    current_sub = None
-                    continue
                 current_sub = {'start_ms': start_ms, 'end_ms': end_ms, 'text': ''}
             elif current_sub is not None and not line_s.isdigit():
                 if current_sub['text']:
@@ -344,7 +337,7 @@ def get_video_duration(video_path):
         "-of", "default=noprint_wrappers=1:nokey=1", video_path
     ]
     try:
-        output = subprocess.check_output(cmd, stderr=subprocess.STDOUT).decode().strip()
+        output = subprocess.check_output(cmd, stderr=subprocess.STDOUT, timeout=15).decode().strip()
         return float(output)
     except Exception as e:
         print(f"Error getting video duration: {e}")
@@ -1640,13 +1633,12 @@ def extract_subtitles_from_video(video_path, srt_path):
         srt_path
     ]
     try:
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=15)
         if os.path.exists(srt_path) and os.path.getsize(srt_path) > 0:
             return True
         return False
-    except subprocess.CalledProcessError as e:
-        stderr_str = e.stderr.decode('utf-8', errors='replace').encode('ascii', errors='replace').decode('ascii') if e.stderr else str(e)
-        print(f"Subtitles extraction failed: {stderr_str}")
+    except Exception as e:
+        print(f"Subtitles extraction skipped/failed: {e}")
         return False
 
 def scrape_kuaishou_direct_url(url):
@@ -2384,7 +2376,7 @@ async def process_video_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await video_file.download_to_drive(video_path)
         
         # Check video duration (increased to 20 minutes)
-        video_duration = get_video_duration(video_path)
+        video_duration = await asyncio.to_thread(get_video_duration, video_path)
         if video_duration > 1260:
             if os.path.exists(video_path):
                 os.remove(video_path)
@@ -2392,10 +2384,13 @@ async def process_video_file(update: Update, context: ContextTypes.DEFAULT_TYPE,
             return
             
         user_data[user_id]["video"] = video_path
-        await status_msg.delete()
+        try:
+            await status_msg.delete()
+        except Exception:
+            pass
         
         # Try to extract subtitles first (free and instant)
-        has_subtitles = extract_subtitles_from_video(video_path, srt_path)
+        has_subtitles = await asyncio.to_thread(extract_subtitles_from_video, video_path, srt_path)
         if has_subtitles:
             try:
                 with open(srt_path, 'r', encoding='utf-8') as f:
@@ -2591,33 +2586,43 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         download_success = await asyncio.to_thread(download_kuaishou_video, url, video_path)
         
         if download_success:
-            # Check video duration (increased to 20 minutes / 1200 seconds with tolerance)
-            video_duration = get_video_duration(video_path)
-            if video_duration > 1260:
-                if os.path.exists(video_path):
-                    os.remove(video_path)
-                await status_msg.edit_text("⚠️ វីដេអូនៅក្នុង Link របស់បងមានប្រវែងលើសពី ២០ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ២០ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
-                return
-                
-            user_data[user_id]["video"] = video_path
-            await status_msg.delete()
-            
-            # Try to extract subtitles first (free and instant)
-            srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
-            has_subtitles = extract_subtitles_from_video(video_path, srt_path)
-            if has_subtitles:
+            try:
+                # Check video duration (increased to 20 minutes / 1200 seconds with tolerance)
+                video_duration = await asyncio.to_thread(get_video_duration, video_path)
+                if video_duration > 1260:
+                    if os.path.exists(video_path):
+                        os.remove(video_path)
+                    await status_msg.edit_text("⚠️ វីដេអូនៅក្នុង Link របស់បងមានប្រវែងលើសពី ២០ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ២០ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
+                    return
+                    
+                user_data[user_id]["video"] = video_path
                 try:
-                    with open(srt_path, 'r', encoding='utf-8') as f:
-                        user_data[user_id]["srt_text"] = f.read()
+                    await status_msg.delete()
                 except Exception:
                     pass
-                if os.path.exists(srt_path):
-                    os.remove(srt_path)
-            
-            # Send original audio MP3 immediately
-            await extract_and_send_original_audio(update, context, user_id, video_path, send_prompt_button=(not user_data[user_id]["srt_text"]))
+                
+                # Try to extract subtitles first (free and instant)
+                srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
+                has_subtitles = await asyncio.to_thread(extract_subtitles_from_video, video_path, srt_path)
+                if has_subtitles:
+                    try:
+                        with open(srt_path, 'r', encoding='utf-8') as f:
+                            user_data[user_id]["srt_text"] = f.read()
+                    except Exception:
+                        pass
+                    if os.path.exists(srt_path):
+                        os.remove(srt_path)
+                
+                # Send original audio MP3 immediately
+                await extract_and_send_original_audio(update, context, user_id, video_path, send_prompt_button=(not user_data[user_id]["srt_text"]))
+            except Exception as vid_err:
+                print(f"Error handling downloaded video for {user_id}: {vid_err}")
+                await update.message.reply_text(f"❌ មានបញ្ហាក្នុងការដំណើរការវីដេអូ៖ {vid_err}")
         else:
-            await status_msg.edit_text(f"❌ ការទាញយកវីដេអូពី {service_name} បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")
+            try:
+                await status_msg.edit_text(f"❌ ការទាញយកវីដេអូពី {service_name} បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")
+            except Exception:
+                await update.message.reply_text(f"❌ ការទាញយកវីដេអូពី {service_name} បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")
             return
 
     # Direct API Key paste auto-save (supports direct paste or key embedded anywhere in text)
@@ -3482,11 +3487,11 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 except Exception:
                     pass
             user_data[user_id]["messages_to_delete"] = []
+            cleanup_user_files(user_id)
             
         except Exception as e:
-            await query.message.reply_text(f"❌ Error: {str(e)}")
-        finally:
-            cleanup_user_files(user_id)
+            print(f"Dubbing error for user {user_id}: {e}")
+            await query.message.reply_text(f"❌ Error: {str(e)}\n\n💡 បងអាចចុចជ្រើសរើសសំឡេងម្ដងទៀត ឬផ្ញើវីដេអូមកម្ដងទៀតបាទ។")
 
 import uvicorn
 from fastapi import FastAPI, Request
@@ -3500,11 +3505,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.7.1-always-awake-safeguard"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.7.2-async-resilient"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.7.1-always-awake-safeguard", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
+    return {"version": "2.7.2-async-resilient", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
@@ -4148,6 +4153,17 @@ def main():
     except Exception as e:
         print("Failed manual premium upgrades:", e)
     
+    # Clean up stale temp files on startup to free disk space
+    if os.path.exists(DOWNLOAD_DIR):
+        for f in os.listdir(DOWNLOAD_DIR):
+            try:
+                fp = os.path.join(DOWNLOAD_DIR, f)
+                if os.path.isfile(fp):
+                    os.remove(fp)
+            except Exception:
+                pass
+        print("Startup cleanup of temp_files complete.")
+
     # Initialize Application with custom request timeouts to prevent large file upload timeouts
     from telegram.request import HTTPXRequest
     request_client = HTTPXRequest(connect_timeout=60, read_timeout=300, write_timeout=300)
@@ -4155,6 +4171,12 @@ def main():
     print("Starting Telegram Movie Subtitle Dubbing Bot [v1.3-gemini3.5]...")
     application = Application.builder().token(BOT_TOKEN).request(request_client).post_init(post_init).concurrent_updates(True).build()
     global_application = application
+    
+    # Global error handler to prevent uncaught network or telegram exceptions from killing polling
+    async def global_error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+        print(f"Telegram polling update error: {context.error}")
+
+    application.add_error_handler(global_error_handler)
     
     # Start health check server and keep-alive worker for Render Web Service compatibility
     threading.Thread(target=run_health_check_server, daemon=True).start()
@@ -4170,7 +4192,7 @@ def main():
     application.add_handler(CallbackQueryHandler(voice_selection_callback))
     application.add_handler(MessageHandler(filters.ALL, handle_message))
     
-    application.run_polling()
+    application.run_polling(drop_pending_updates=False, close_loop=False)
 
 if __name__ == '__main__':
     # Trigger rebuild on Render to load env vars
