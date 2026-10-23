@@ -586,15 +586,12 @@ active_payments = {}
 verifying_transactions = set()
 txn_locks = {}
 
-# ABA PayWay & Bakong KHQR configurations
-PAYWAY_LINK = "https://link.payway.com.kh/ABAPAYnb5342392"
-PAYWAY_API_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7ImlkIjoiZWZjYTE2YjBjZWJkNDVmZCJ9LCJpYXQiOjE3ODU4NjQ4MDcsImV4cCI6MTc5MzY0MDgwN30.lzyCQOImAxuiKau9OxlDbVZitbtyxJ1b3r_lFZUhqfj"
-PAYWAY_MERCHANT_NAME = "CHENDA TOLA"
-
+# ABA & Bakong KHQR configurations (Direct to tola_chenda@bkrt)
+PAYMENT_SYSTEM_API_TOKEN = os.getenv("PAYMENT_SYSTEM_API_TOKEN", "1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU")
 BAKONG_ACCOUNT_ID = "tola_chenda@bkrt"
 BAKONG_ACCOUNT_NAME = "Tola chenda"
 BAKONG_CITY = "Phnom Penh"
-BAKONG_API_TOKEN = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7ImlkIjoiMTE3YTYxZGFiZGI4NDI2ZCJ9LCJpYXQiOjE3ODQ4MjQwNjIsImV4cCI6MTc5MjYwMDA2Mn0._0fe-7upa9j-HM5BcxR29qd5eZwjPLVVA1hq34trJ_k"
+BAKONG_API_TOKEN = os.getenv("BAKONG_API_TOKEN", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7ImlkIjoiMTE3YTYxZGFiZGI4NDI2ZCJ9LCJpYXQiOjE3ODQ4MjQwNjIsImV4cCI6MTc5MjYwMDA2Mn0._0fe-7upa9j-HM5BcxR29qd5eZwjPLVVA1hq34trJ_k")
 
 def create_khqr_card_bytes(qr_payload: str, merchant_name: str = "TOLA CHENDA") -> bytes:
     """Generates the authentic full-width ABA' QR card optimized for Telegram without blurred sidebars."""
@@ -1101,27 +1098,21 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
         
         try:
             if is_md5:
-                # 1. First priority: Check PayWay API via curl_cffi with Chrome impersonation
-                payway_check_url = f"https://payway.payment-system.dev/api/v1/check_transaction_by_md5/?md5={transaction_id}&api_token={PAYWAY_API_TOKEN}"
+                # 1. First priority: Check payment-system.dev check_md5 API for tola_chenda@bkrt
+                api_url = f"https://www.payment-system.dev/api/v1/?type=check_md5&api_token={PAYMENT_SYSTEM_API_TOKEN}&md5={transaction_id}"
                 try:
                     from curl_cffi.requests import AsyncSession
                     async with AsyncSession() as session:
-                        pw_resp = await session.get(payway_check_url, impersonate="chrome", timeout=25)
-                        if pw_resp.status_code == 200:
-                            pw_json = pw_resp.json()
-                            code = pw_json.get("responseCode")
-                            data = pw_json.get("data")
-                            msg = str(pw_json.get("responseMessage", "")).lower()
-                            if (code == 0 or code == "0" or "successfully" in msg) and data:
-                                print(f"PayWay API confirmed transaction MD5 {transaction_id}: SUCCESS")
+                        resp = await session.get(api_url, impersonate="chrome", timeout=15)
+                        if resp.status_code == 200:
+                            res_json = resp.json()
+                            if res_json.get("status") in ["success", "paid", "SUCCESS", "PAID"]:
+                                print(f"payment-system.dev confirmed transaction MD5 {transaction_id}: SUCCESS")
                                 status = "SUCCESS"
-                            elif pw_json.get("status") in ["success", "paid", "SUCCESS", "PAID"]:
-                                print(f"PayWay API confirmed transaction MD5 {transaction_id}: SUCCESS (status key)")
-                                status = "SUCCESS"
-                except Exception as pw_err:
-                    print(f"Error checking PayWay API for MD5 {transaction_id}: {pw_err}")
+                except Exception as err:
+                    print(f"Error checking payment via payment-system.dev for MD5 {transaction_id}: {err}")
 
-                # 2. Second priority: Check NBC Bakong Open API if PayWay has not confirmed
+                # 2. Second priority: Check NBC Bakong Open API if payment-system.dev has not confirmed
                 if status != "SUCCESS":
                     try:
                         bakong_status = await call_bakong_api_by_md5(transaction_id)
@@ -3228,66 +3219,50 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         except Exception:
             pass
         
-        # 1. Generate dynamic QR using ABA PayWay API with Cloudflare bypass (curl_cffi)
-        api_url = f"https://payway.payment-system.dev/api/v1/generate_qr/?payway_link={PAYWAY_LINK}&amount={price:.2f}&api_token={PAYWAY_API_TOKEN}"
+        # 1. Generate dynamic KHQR using payment-system.dev API with your personal merchant account (tola_chenda@bkrt)
+        api_url = f"https://www.payment-system.dev/api/v1/?type=generate_qr&api_token={PAYMENT_SYSTEM_API_TOKEN}&amount={price:.2f}"
         qr_payload = None
         txn_id = None
-        merchant_name = PAYWAY_MERCHANT_NAME
+        merchant_name = "ចិន្តា​ តុលា"
         checkout_url = None
         deeplink_url = None
         qr_card_bytes = None
         
         try:
-            import hashlib
             from curl_cffi.requests import AsyncSession
             async with AsyncSession() as session:
-                response = await session.get(api_url, impersonate="chrome", timeout=35)
-                print(f"PayWay API response status: {response.status_code}")
-                if response.status_code == 200:
+                response = await session.get(api_url, impersonate="chrome", timeout=20)
+                print(f"Payment API response status: {response.status_code}")
+                if response.status_code in [200, 201]:
                     res_json = response.json()
-                    if res_json.get("success") and res_json.get("qr_string"):
-                        qr_payload = res_json.get("qr_string")
-                        txn_id = res_json.get("md5")
-                        if not txn_id and qr_payload:
-                            txn_id = hashlib.md5(qr_payload.encode('utf-8')).hexdigest()
-                        checkout_url = res_json.get("checkout") or PAYWAY_LINK
-                        deeplink_url = res_json.get("deeplink_aba")
-                        print(f"Generated dynamic PayWay QR for MD5: {txn_id}")
+                    if res_json.get("status") == "success" and res_json.get("data"):
+                        qr_data = res_json["data"][0]
+                        qr_payload = qr_data.get("qr")
+                        txn_id = qr_data.get("md5")
+                        merchant_name = qr_data.get("merchant_name") or "ចិន្តា​ តុលា"
+                        checkout_url = qr_data.get("checkout")
+                        deeplink_url = qr_data.get("deeplink_by_qr")
+                        print(f"Generated dynamic KHQR for MD5: {txn_id} (Merchant: {merchant_name})")
         except Exception as e:
-            print(f"Failed to generate dynamic QR from PayWay API: {e}")
+            print(f"Failed to generate dynamic QR from payment-system.dev: {e}")
             
-        # Fallback to payment-system.dev if PayWay fails
-        if not qr_payload or not txn_id:
-            api_url2 = f"https://www.payment-system.dev/api/v1/?type=generate_qr&api_token=1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU&amount={price:.2f}"
-            try:
-                from curl_cffi.requests import AsyncSession
-                async with AsyncSession() as session:
-                    resp2 = await session.get(api_url2, impersonate="chrome", timeout=15)
-                    if resp2.status_code in [200, 201]:
-                        res_json2 = resp2.json()
-                        if res_json2.get("status") == "success" and res_json2.get("data"):
-                            qr_data = res_json2["data"][0]
-                            qr_payload = qr_data.get("qr")
-                            txn_id = qr_data.get("md5")
-                            merchant_name = qr_data.get("merchant_name", PAYWAY_MERCHANT_NAME)
-            except Exception as err:
-                print(f"Fallback payment API failed: {err}")
-                
-        # Fallback to static QR payload if APIs fail
+        # Fallback to static QR payload if API fails
         if not qr_payload or not txn_id:
             txn_id = "TXN" + "".join(random.choices(string.ascii_uppercase + string.digits, k=10))
             qr_payload = "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
-            checkout_url = PAYWAY_LINK
+            checkout_url = "https://link.payway.com.kh/ABAPAYnb5342392"
         
         checkout_text = (
             f"💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium ({days} ថ្ងៃ)**\n\n"
-            f"👤 គណនីទទួល៖ **{merchant_name}** (ABA PayWay)\n"
+            f"👤 គណនីទទួល៖ **{merchant_name} (TOLA CHENDA)**\n"
             f"💵 តម្លៃ៖ **${price:.2f} USD** (ប្រើប្រាស់បាន {days} ថ្ងៃ)\n"
             f"🆔 លេខប្រតិបត្តិការ (Txn ID)៖\n`{txn_id}`\n\n"
-            "👆 សូមស្កេនរូបភាព QR ខាងលើ ឬចុចប៊ូតុង **Pay with ABA** ខាងក្រោម ៖"
+            "👆 សូមស្កេនរូបភាព QR ខាងលើ ឬចុចប៊ូតុងខាងក្រោម ៖"
         )
         keyboard = []
-        if checkout_url:
+        if deeplink_url:
+            keyboard.append([InlineKeyboardButton(text="📱 បង់តាម ABA Mobile / Bakong App", url=deeplink_url)])
+        elif checkout_url:
             keyboard.append([InlineKeyboardButton(text="📱 បង់តាម ABA Mobile / Web", url=checkout_url)])
         keyboard.append([
             InlineKeyboardButton(text="✅ ផ្ទៀងផ្ទាត់ (Verify)", callback_data=f"verify_payment:{txn_id}:{days}:{price}"),
@@ -3505,11 +3480,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.7.2-async-resilient"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.7.3-fix-merchant-tola"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.7.2-async-resilient", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
+    return {"version": "2.7.3-fix-merchant-tola", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
