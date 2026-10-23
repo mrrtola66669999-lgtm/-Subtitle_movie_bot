@@ -587,6 +587,7 @@ verifying_transactions = set()
 txn_locks = {}
 
 # ABA & Bakong KHQR configurations (Direct to tola_chenda@bkrt)
+PAYWAY_LINK = "https://link.payway.com.kh/ABAPAYkW535153e"
 PAYMENT_SYSTEM_API_TOKEN = os.getenv("PAYMENT_SYSTEM_API_TOKEN", "1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU")
 BAKONG_ACCOUNT_ID = "tola_chenda@bkrt"
 BAKONG_ACCOUNT_NAME = "Tola chenda"
@@ -3250,7 +3251,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         if not qr_payload or not txn_id:
             txn_id = "TXN" + "".join(random.choices(string.ascii_uppercase + string.digits, k=10))
             qr_payload = "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
-            checkout_url = "https://link.payway.com.kh/ABAPAYnb5342392"
+            checkout_url = PAYWAY_LINK
         
         checkout_text = (
             f"💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium ({days} ថ្ងៃ)**\n\n"
@@ -3261,9 +3262,10 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         )
         keyboard = []
         if deeplink_url:
-            keyboard.append([InlineKeyboardButton(text="📱 បង់តាម ABA Mobile / Bakong App", url=deeplink_url)])
+            keyboard.append([InlineKeyboardButton(text="📱 បង់តាម ABA Mobile / Bakong", url=deeplink_url)])
         elif checkout_url:
-            keyboard.append([InlineKeyboardButton(text="📱 បង់តាម ABA Mobile / Web", url=checkout_url)])
+            keyboard.append([InlineKeyboardButton(text="📱 បង់តាម Checkout Web", url=checkout_url)])
+        keyboard.append([InlineKeyboardButton(text="🌐 បង់តាម ABA PayWay Link", url=PAYWAY_LINK)])
         keyboard.append([
             InlineKeyboardButton(text="✅ ផ្ទៀងផ្ទាត់ (Verify)", callback_data=f"verify_payment:{txn_id}:{days}:{price}"),
             InlineKeyboardButton(text="❌ បោះបង់ (Cancel)", callback_data="cancel_payment")
@@ -3480,11 +3482,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.7.3-fix-merchant-tola"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.7.4-update-payway-link"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.7.3-fix-merchant-tola", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
+    return {"version": "2.7.4-update-payway-link", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
