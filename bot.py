@@ -586,13 +586,36 @@ active_payments = {}
 verifying_transactions = set()
 txn_locks = {}
 
-# ABA & Bakong KHQR configurations (Direct to tola_chenda@bkrt)
+# ABA PayWay (JLA Payway API) & Bakong KHQR configurations
 PAYWAY_LINK = "https://link.payway.com.kh/ABAPAYkW535153e"
+JLA_PAYWAY_BASE_URL = "https://payway.jlastore.com"
 PAYMENT_SYSTEM_API_TOKEN = os.getenv("PAYMENT_SYSTEM_API_TOKEN", "1043240083:pyajGJSubDI1do5byD7T5477H1o8fB0OKWU")
 BAKONG_ACCOUNT_ID = "tola_chenda@bkrt"
 BAKONG_ACCOUNT_NAME = "Tola chenda"
 BAKONG_CITY = "Phnom Penh"
 BAKONG_API_TOKEN = os.getenv("BAKONG_API_TOKEN", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7ImlkIjoiMTE3YTYxZGFiZGI4NDI2ZCJ9LCJpYXQiOjE3ODQ4MjQwNjIsImV4cCI6MTc5MjYwMDA2Mn0._0fe-7upa9j-HM5BcxR29qd5eZwjPLVVA1hq34trJ_k")
+
+def is_jla_transaction_approved(res_json: dict) -> bool:
+    """Checks if a JLA Payway response indicates payment approval."""
+    if not isinstance(res_json, dict):
+        return False
+    if str(res_json.get("status", "")).lower() in ["approved", "success", "paid"]:
+        return True
+    data = res_json.get("data")
+    if isinstance(data, dict):
+        action = str(data.get("action", "")).lower()
+        receipt = data.get("download_receipt")
+        status_obj = res_json.get("status")
+        tran_id_val = ""
+        if isinstance(status_obj, dict):
+            tran_id_val = status_obj.get("tran_id", "")
+        if action and action not in ["request_qr", "pending", "create"]:
+            return True
+        if receipt and str(receipt).strip() != "":
+            return True
+        if tran_id_val and str(tran_id_val).strip() != "":
+            return True
+    return False
 
 def create_khqr_card_bytes(qr_payload: str, merchant_name: str = "TOLA CHENDA") -> bytes:
     """Generates the authentic full-width ABA' QR card optimized for Telegram without blurred sidebars."""
@@ -1098,31 +1121,50 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
         status = "PENDING"
         
         try:
-            if is_md5:
-                # 1. First priority: Check payment-system.dev check_md5 API for tola_chenda@bkrt
-                api_url = f"https://www.payment-system.dev/api/v1/?type=check_md5&api_token={PAYMENT_SYSTEM_API_TOKEN}&md5={transaction_id}"
+            # 1. First priority: Check JLA Payway check-payment-status
+            try:
+                from curl_cffi.requests import AsyncSession
+                async with AsyncSession() as session:
+                    jla_resp = await session.post(
+                        f"{JLA_PAYWAY_BASE_URL}/api/check-payment-status",
+                        json={"tran_id": transaction_id},
+                        impersonate="chrome",
+                        timeout=12
+                    )
+                    if jla_resp.status_code == 200:
+                        jla_json = jla_resp.json()
+                        if is_jla_transaction_approved(jla_json):
+                            print(f"JLA Payway API confirmed transaction {transaction_id}: SUCCESS")
+                            status = "SUCCESS"
+            except Exception as jla_err:
+                print(f"Error checking JLA Payway API for {transaction_id}: {jla_err}")
+
+            # 2. Second priority: Check payment-system.dev check_md5 API if not yet confirmed
+            if status != "SUCCESS":
                 try:
                     from curl_cffi.requests import AsyncSession
                     async with AsyncSession() as session:
-                        resp = await session.get(api_url, impersonate="chrome", timeout=15)
-                        if resp.status_code == 200:
-                            res_json = resp.json()
-                            if res_json.get("status") in ["success", "paid", "SUCCESS", "PAID"]:
-                                print(f"payment-system.dev confirmed transaction MD5 {transaction_id}: SUCCESS")
+                        ps_url = f"https://www.payment-system.dev/api/v1/?type=check_md5&api_token={PAYMENT_SYSTEM_API_TOKEN}&md5={transaction_id}"
+                        ps_resp = await session.get(ps_url, impersonate="chrome", timeout=10)
+                        if ps_resp.status_code == 200:
+                            ps_json = ps_resp.json()
+                            if ps_json.get("status") in ["success", "paid", "SUCCESS", "PAID"]:
+                                print(f"payment-system.dev confirmed transaction {transaction_id}: SUCCESS")
                                 status = "SUCCESS"
-                except Exception as err:
-                    print(f"Error checking payment via payment-system.dev for MD5 {transaction_id}: {err}")
+                except Exception as ps_err:
+                    pass
 
-                # 2. Second priority: Check NBC Bakong Open API if payment-system.dev has not confirmed
-                if status != "SUCCESS":
-                    try:
-                        bakong_status = await call_bakong_api_by_md5(transaction_id)
-                        if bakong_status == "SUCCESS":
-                            status = "SUCCESS"
-                    except Exception as b_err:
-                        print(f"NBC Bakong check error: {b_err}")
-            else:
-                # Fallback to Bakong check by generating original khqr string
+            # 3. Third priority: Check NBC Bakong Open API if applicable
+            if status != "SUCCESS" and len(transaction_id) == 32:
+                try:
+                    bakong_status = await call_bakong_api_by_md5(transaction_id)
+                    if bakong_status == "SUCCESS":
+                        status = "SUCCESS"
+                except Exception as b_err:
+                    pass
+
+            # 4. Fallback: Bakong check by generating original khqr string if legacy
+            if status != "SUCCESS" and not is_md5 and not transaction_id.startswith("TL"):
                 price_map = {15: 3.99, 30: 5.00, 90: 9.99}
                 price = price_map.get(days, 3.99)
                 khqr_string = generate_khqr_string(
@@ -1135,8 +1177,7 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
                 status = await call_bakong_api(khqr_string, transaction_id)
                 
             if status == "SUCCESS":
-                if is_md5:
-                    delete_pending_payment(transaction_id)
+                delete_pending_payment(transaction_id)
                 active_payments.pop(telegram_id, None)
                 activate_user_premium(telegram_id, days=days)
                 try:
@@ -1220,7 +1261,7 @@ async def payment_polling_task(telegram_id: int, transaction_id: str, message_id
     finally:
         if telegram_id in active_payments and active_payments[telegram_id].get("txn_id") == transaction_id:
             del active_payments[telegram_id]
-        if len(transaction_id) == 32:
+        if transaction_id:
             delete_pending_payment(transaction_id)
 
 def start_payment_polling(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1):
@@ -1248,7 +1289,7 @@ def cancel_active_payment(telegram_id: int):
                 except Exception:
                     pass
             txn_id = payment.get("txn_id")
-            if txn_id and len(txn_id) == 32:
+            if txn_id:
                 try:
                     delete_pending_payment(txn_id)
                 except Exception:
@@ -3220,11 +3261,10 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         except Exception:
             pass
         
-        # 1. Generate dynamic KHQR using payment-system.dev API with your personal merchant account (tola_chenda@bkrt)
-        api_url = f"https://www.payment-system.dev/api/v1/?type=generate_qr&api_token={PAYMENT_SYSTEM_API_TOKEN}&amount={price:.2f}"
+        # 1. Generate dynamic transaction using JLA Payway API (primary)
+        txn_id = f"TL{int(time.time())}{''.join(random.choices(string.digits, k=4))}"
         qr_payload = None
-        txn_id = None
-        merchant_name = "ចិន្តា​ តុលា"
+        merchant_name = "CHENDA TOLA"
         checkout_url = None
         deeplink_url = None
         qr_card_bytes = None
@@ -3232,40 +3272,72 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         try:
             from curl_cffi.requests import AsyncSession
             async with AsyncSession() as session:
-                response = await session.get(api_url, impersonate="chrome", timeout=20)
-                print(f"Payment API response status: {response.status_code}")
+                jla_payload = {
+                    "amount": f"{price:.2f}",
+                    "tran_id": txn_id,
+                    "aba_data": PAYWAY_LINK,
+                    "webhook": "https://subtitle-movie-bot-pnok.onrender.com/webhook/payment"
+                }
+                response = await session.post(
+                    f"{JLA_PAYWAY_BASE_URL}/api/create-tran",
+                    json=jla_payload,
+                    impersonate="chrome",
+                    timeout=20
+                )
+                print(f"JLA Payway API response status: {response.status_code}")
                 if response.status_code in [200, 201]:
                     res_json = response.json()
-                    if res_json.get("status") == "success" and res_json.get("data"):
-                        qr_data = res_json["data"][0]
-                        qr_payload = qr_data.get("qr")
-                        txn_id = qr_data.get("md5")
-                        merchant_name = qr_data.get("merchant_name") or "ចិន្តា​ តុលា"
-                        checkout_url = qr_data.get("checkout")
-                        deeplink_url = qr_data.get("deeplink_by_qr")
-                        print(f"Generated dynamic KHQR for MD5: {txn_id} (Merchant: {merchant_name})")
+                    if res_json.get("success"):
+                        checkout_url = res_json.get("checkout_url")
+                        deeplink_url = res_json.get("deeplink")
+                        data_obj = res_json.get("data") or {}
+                        qr_payload = data_obj.get("qr_string")
+                        if not qr_payload and deeplink_url and "qrcode=" in deeplink_url:
+                            qr_payload = urllib.parse.unquote(deeplink_url.split("qrcode=")[1])
+                        summary = data_obj.get("transaction_summary") or {}
+                        merchant_info = summary.get("merchant") or {}
+                        merchant_name = merchant_info.get("company") or merchant_info.get("outlet_name") or "CHENDA TOLA"
+                        print(f"Generated dynamic JLA Payway transaction: {txn_id} (Merchant: {merchant_name})")
         except Exception as e:
-            print(f"Failed to generate dynamic QR from payment-system.dev: {e}")
-            
-        # Fallback to static QR payload if API fails
-        if not qr_payload or not txn_id:
+            print(f"Failed to generate transaction from JLA Payway API: {e}")
+
+        # Fallback to payment-system.dev if JLA Payway fails
+        if not qr_payload:
+            api_url2 = f"https://www.payment-system.dev/api/v1/?type=generate_qr&api_token={PAYMENT_SYSTEM_API_TOKEN}&amount={price:.2f}"
+            try:
+                from curl_cffi.requests import AsyncSession
+                async with AsyncSession() as session:
+                    resp2 = await session.get(api_url2, impersonate="chrome", timeout=15)
+                    if resp2.status_code in [200, 201]:
+                        res_json2 = resp2.json()
+                        if res_json2.get("status") == "success" and res_json2.get("data"):
+                            qr_data = res_json2["data"][0]
+                            qr_payload = qr_data.get("qr")
+                            txn_id = qr_data.get("md5")
+                            merchant_name = qr_data.get("merchant_name") or "ចិន្តា​ តុលា"
+                            checkout_url = qr_data.get("checkout")
+                            deeplink_url = qr_data.get("deeplink_by_qr")
+            except Exception as err:
+                print(f"Fallback payment API failed: {err}")
+                
+        # Fallback to static QR payload if all APIs fail
+        if not qr_payload:
             txn_id = "TXN" + "".join(random.choices(string.ascii_uppercase + string.digits, k=10))
             qr_payload = "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
             checkout_url = PAYWAY_LINK
         
         checkout_text = (
             f"💳 **ការទូទាត់ប្រាក់ទិញគម្រោង Premium ({days} ថ្ងៃ)**\n\n"
-            f"👤 គណនីទទួល៖ **{merchant_name} (TOLA CHENDA)**\n"
+            f"👤 គណនីទទួល៖ **{merchant_name} (ABA PayWay)**\n"
             f"💵 តម្លៃ៖ **${price:.2f} USD** (ប្រើប្រាស់បាន {days} ថ្ងៃ)\n"
             f"🆔 លេខប្រតិបត្តិការ (Txn ID)៖\n`{txn_id}`\n\n"
             "👆 សូមស្កេនរូបភាព QR ខាងលើ ឬចុចប៊ូតុងខាងក្រោម ៖"
         )
         keyboard = []
         if deeplink_url:
-            keyboard.append([InlineKeyboardButton(text="📱 បង់តាម ABA Mobile / Bakong", url=deeplink_url)])
-        elif checkout_url:
-            keyboard.append([InlineKeyboardButton(text="📱 បង់តាម Checkout Web", url=checkout_url)])
-        keyboard.append([InlineKeyboardButton(text="🌐 បង់តាម ABA PayWay Link", url=PAYWAY_LINK)])
+            keyboard.append([InlineKeyboardButton(text="📱 បង់តាម ABA Mobile", url=deeplink_url)])
+        if checkout_url:
+            keyboard.append([InlineKeyboardButton(text="🌐 បើកទំព័រ Checkout", url=checkout_url)])
         keyboard.append([
             InlineKeyboardButton(text="✅ ផ្ទៀងផ្ទាត់ (Verify)", callback_data=f"verify_payment:{txn_id}:{days}:{price}"),
             InlineKeyboardButton(text="❌ បោះបង់ (Cancel)", callback_data="cancel_payment")
@@ -3316,8 +3388,8 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         
         # Save checkout metadata in active payments & start background auto-verification
         if checkout_msg:
-            # Store in SQLite database pending_payments if it is dynamic (txn_id is MD5)
-            if txn_id and len(txn_id) == 32:
+            # Store in database pending_payments
+            if txn_id:
                 add_pending_payment(txn_id, user_id, checkout_msg.message_id, days)
                 
             # Also store raw KHQR MD5 if different
@@ -3482,11 +3554,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.7.4-update-payway-link"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.8.0-jla-payway"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.7.4-update-payway-link", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
+    return {"version": "2.8.0-jla-payway", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
@@ -3707,30 +3779,30 @@ def user_history_endpoint(user_id: int):
         return {"error": str(e)}
 
 @app.post("/webhook/payment")
+@app.post("/api/payway-webhook")
 async def payment_webhook(request: Request):
     import re
     try:
         data = await request.json()
         print("Received payment webhook data:", data)
         
-        status = data.get("status")
-        if status and str(status).lower() == "success":
-            md5 = data.get("md5")
+        status = str(data.get("status", "")).lower()
+        if status in ["success", "approved", "paid"]:
+            txn_ref = data.get("tran_id") or data.get("md5") or data.get("payway_tran_id") or data.get("real_tran_id")
             amount = data.get("amount")
             
             user_id = None
             days = None
             message_id = None
             
-            # 1. Try to find the user via md5 in pending_payments
-            if md5:
-                pending = get_pending_payment(md5)
+            # 1. Try to find the user via txn_ref in pending_payments
+            if txn_ref:
+                pending = get_pending_payment(str(txn_ref))
                 if pending:
                     user_id = pending.get("telegram_id")
                     days = pending.get("days")
                     message_id = pending.get("message_id")
-                    # Delete from database so it doesn't process twice
-                    delete_pending_payment(md5)
+                    delete_pending_payment(str(txn_ref))
             
             # 2. Fallback to extracting from direct keys or remarks
             if not user_id:
