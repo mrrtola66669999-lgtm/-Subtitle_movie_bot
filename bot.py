@@ -1324,13 +1324,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     # Check if user has any pending payment to verify automatically
     try:
-        conn = sqlite3.connect(DB_FILE)
-        cursor = conn.cursor()
-        cursor.execute("SELECT md5, message_id, days FROM pending_payments WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 1", (user_id,))
-        row = cursor.fetchone()
-        conn.close()
+        row = get_latest_pending_payment(user_id)
         if row:
-            p_md5, p_msg_id, p_days = row[0], row[1], row[2]
+            p_md5 = row.get("md5") if isinstance(row, dict) else row[0]
+            p_msg_id = row.get("message_id") if isinstance(row, dict) else row[1]
+            p_days = row.get("days") if isinstance(row, dict) else row[2]
             await check_payment_and_update(user_id, p_md5, p_msg_id, context.bot, days=p_days)
     except Exception as e:
         print(f"Error checking pending payment on /start: {e}")
@@ -3334,10 +3332,16 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             "👆 សូមស្កេនរូបភាព QR ខាងលើ ឬចុចប៊ូតុងខាងក្រោម ៖"
         )
         keyboard = []
-        if deeplink_url:
-            keyboard.append([InlineKeyboardButton(text="📱 បង់តាម ABA Mobile", url=deeplink_url)])
-        if checkout_url:
-            keyboard.append([InlineKeyboardButton(text="🌐 បើកទំព័រ Checkout", url=checkout_url)])
+        # Telegram Bot API strictly allows only http:// and https:// in InlineKeyboardButton url (rejects abamobilebank://)
+        valid_deeplink = deeplink_url if (deeplink_url and (deeplink_url.startswith("http://") or deeplink_url.startswith("https://"))) else None
+        
+        if checkout_url and (checkout_url.startswith("http://") or checkout_url.startswith("https://")):
+            keyboard.append([InlineKeyboardButton(text="📱 បង់តាម ABA Mobile / Web", url=checkout_url)])
+        elif valid_deeplink:
+            keyboard.append([InlineKeyboardButton(text="📱 បង់តាម ABA Mobile / Bakong", url=valid_deeplink)])
+        elif PAYWAY_LINK:
+            keyboard.append([InlineKeyboardButton(text="📱 បង់តាម ABA PayWay", url=PAYWAY_LINK)])
+            
         keyboard.append([
             InlineKeyboardButton(text="✅ ផ្ទៀងផ្ទាត់ (Verify)", callback_data=f"verify_payment:{txn_id}:{days}:{price}"),
             InlineKeyboardButton(text="❌ បោះបង់ (Cancel)", callback_data="cancel_payment")
@@ -3347,7 +3351,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         # Always generate the official styled ABA' QR card template
         if qr_payload:
             try:
-                qr_card_bytes = create_khqr_card_bytes(qr_payload, merchant_name="TOLA CHENDA")
+                qr_card_bytes = create_khqr_card_bytes(qr_payload, merchant_name="CHENDA TOLA")
             except Exception as err:
                 print(f"Failed to generate styled ABA QR card image: {err}")
             
@@ -3377,6 +3381,15 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 )
         except Exception as send_err:
             print(f"Failed to send checkout photo message: {send_err}")
+            try:
+                checkout_msg = await context.bot.send_message(
+                    chat_id=user_id,
+                    text=checkout_text,
+                    reply_markup=reply_markup,
+                    parse_mode="Markdown"
+                )
+            except Exception as e2:
+                print(f"Failed to send fallback checkout message: {e2}")
             try:
                 await query.edit_message_text(
                     f"⚠️ មិនអាចផ្ញើរូបភាព QR បានទេ៖ {send_err}\nសូមព្យាយាមចុចម្តងទៀត។",
@@ -3554,11 +3567,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.8.0-jla-payway"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.8.1-fix-telegram-url-protocol"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.8.0-jla-payway", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
+    return {"version": "2.8.1-fix-telegram-url-protocol", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
