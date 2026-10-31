@@ -1342,7 +1342,14 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_markup = InlineKeyboardMarkup(keyboard)
         await update.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="Markdown")
     else:
-        await update.message.reply_text(welcome_text, parse_mode="Markdown")
+        # Only show reset button for Admin (for testing purposes)
+        if user_id == 1043240083:
+            reset_keyboard = InlineKeyboardMarkup([
+                [InlineKeyboardButton(text="🔄 Reset Status ទៅជា Normal វិញ (Admin Only)", callback_data="reset_test_status")]
+            ])
+            await update.message.reply_text(welcome_text, reply_markup=reset_keyboard, parse_mode="Markdown")
+        else:
+            await update.message.reply_text(welcome_text, parse_mode="Markdown")
 
 async def process_dubbing(user_id):
     """Main pipeline for processing video dubbing."""
@@ -3475,7 +3482,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
 
     elif data == "reset_test_status":
         if user_id != 1043240083:
-            await query.answer("❌ មុខងារនេះត្រូវបានបិទ!", show_alert=True)
+            await query.answer("❌ មុខងារនេះសម្រាប់តែ Admin ប៉ុណ្ណោះ!", show_alert=True)
             return
         deactivate_user_premium(user_id)
         await query.answer("🔄 បាន Reset គណនីទៅជា Normal វិញរួចរាល់!", show_alert=True)
@@ -3566,11 +3573,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.8.2-remove-test-reset-btn"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.8.2-admin-only-reset"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.8.2-remove-test-reset-btn", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
+    return {"version": "2.8.2-admin-only-reset", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
