@@ -53,6 +53,8 @@ import asyncio
 import subprocess
 import urllib.request
 import socket
+import hashlib
+import json
 
 # Prevent network sockets from hanging indefinitely in thread pools
 socket.setdefaulttimeout(30)
@@ -599,21 +601,32 @@ def is_jla_transaction_approved(res_json: dict) -> bool:
     """Checks if a JLA Payway response indicates payment approval."""
     if not isinstance(res_json, dict):
         return False
-    if str(res_json.get("status", "")).lower() in ["approved", "success", "paid"]:
+    status_field = res_json.get("status")
+    if isinstance(status_field, str) and status_field.lower() in ["approved", "success", "paid", "00"]:
         return True
+    if res_json.get("success") is True and res_json.get("code") in ["ALREADY_PAID", "PAID", "APPROVED"]:
+        return True
+    if str(res_json.get("code", "")).upper() in ["ALREADY_PAID", "PAYMENT_ALREADY_PAID", "TRANSACTION_ALREADY_PAID"]:
+        return True
+        
     data = res_json.get("data")
     if isinstance(data, dict):
         action = str(data.get("action", "")).lower()
-        receipt = data.get("download_receipt")
-        status_obj = res_json.get("status")
-        tran_id_val = ""
-        if isinstance(status_obj, dict):
-            tran_id_val = status_obj.get("tran_id", "")
-        if action and action not in ["request_qr", "pending", "create"]:
+        if action in ["approved", "success", "paid", "payment"]:
             return True
+        receipt = data.get("download_receipt")
         if receipt and str(receipt).strip() != "":
             return True
-        if tran_id_val and str(tran_id_val).strip() != "":
+        status_obj = res_json.get("status")
+        if isinstance(status_obj, dict):
+            code_val = str(status_obj.get("code", ""))
+            tran_id_val = str(status_obj.get("tran_id", "")).strip()
+            msg_val = str(status_obj.get("message", "")).lower()
+            if code_val in ["00", "200"] and tran_id_val != "":
+                return True
+            if msg_val in ["approved", "paid", "success"] and tran_id_val != "":
+                return True
+        if action and action not in ["request_qr", "pending", "create", "expired", "timeout", "timed_out"]:
             return True
     return False
 
@@ -766,16 +779,34 @@ DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://movie_bot_bot_user:n
 if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
+_pg_warned = False
+_active_db_url = None
+
 def get_db_connection():
     """Returns a connection object and a boolean (is_postgres)."""
+    global _pg_warned, _active_db_url
     if DATABASE_URL:
-        try:
-            import psycopg2
-            from psycopg2.extras import RealDictCursor
-            conn = psycopg2.connect(DATABASE_URL, cursor_factory=RealDictCursor)
-            return conn, True
-        except Exception as e:
-            print(f"PostgreSQL connection warning: {e}. Falling back to SQLite.")
+        import psycopg2
+        from psycopg2.extras import RealDictCursor
+        candidate_urls = []
+        if _active_db_url:
+            candidate_urls.append(_active_db_url)
+        candidate_urls.append(DATABASE_URL)
+        if "@dpg-" in DATABASE_URL and not ".render.com" in DATABASE_URL:
+            ext_url = DATABASE_URL
+            if "/movie_bot_bot" in ext_url:
+                ext_url = ext_url.replace("/movie_bot_bot", ".oregon-postgres.render.com/movie_bot_bot")
+                candidate_urls.append(ext_url)
+        for url in candidate_urls:
+            try:
+                conn = psycopg2.connect(url, cursor_factory=RealDictCursor, connect_timeout=3)
+                _active_db_url = url
+                return conn, True
+            except Exception:
+                pass
+        if not _pg_warned:
+            print("PostgreSQL connection could not be established on candidate hosts. Using local SQLite + persistent JSON backup.")
+            _pg_warned = True
     
     conn = sqlite3.connect(DB_FILE)
     conn.row_factory = sqlite3.Row
@@ -906,7 +937,8 @@ def init_db():
             (782109615, '2026-10-31 23:59:59'),
             (7937681909, '2026-10-17 23:59:59'),
             (6214896178, '2026-10-14 11:46:00'),  # 13 Days Premium
-            (1076261221, '2026-12-27 17:46:00')
+            (1076261221, '2026-12-27 17:46:00'),
+            (7552264514, '2026-12-01 23:59:59')   # 30 Days Premium (Recovered)
         ]
         for uid, exp_str in users_to_restore:
             dt = datetime.strptime(exp_str, '%Y-%m-%d %H:%M:%S').replace(tzinfo=tz)
@@ -929,6 +961,35 @@ def init_db():
                             cursor.execute("UPDATE users SET is_premium = 1, premium_until = %s WHERE telegram_id = %s", (ts, uid))
                         else:
                             cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (ts, uid))
+
+        # Also restore active premium subscriptions from persistent JSON backup
+        if os.path.exists("premium_users.json"):
+            try:
+                with open("premium_users.json", "r", encoding="utf-8") as bf:
+                    b_items = json.load(bf)
+                    for item in b_items:
+                        b_uid = item.get("telegram_id")
+                        b_ts = item.get("premium_until", 0)
+                        if b_uid and b_ts > now:
+                            if is_pg:
+                                cursor.execute("SELECT premium_until FROM users WHERE telegram_id = %s", (b_uid,))
+                            else:
+                                cursor.execute("SELECT premium_until FROM users WHERE telegram_id = ?", (b_uid,))
+                            b_row = cursor.fetchone()
+                            if not b_row:
+                                if is_pg:
+                                    cursor.execute("INSERT INTO users (telegram_id, is_premium, premium_until) VALUES (%s, 1, %s)", (b_uid, b_ts))
+                                else:
+                                    cursor.execute("INSERT INTO users (telegram_id, is_premium, premium_until) VALUES (?, 1, ?)", (b_uid, b_ts))
+                            else:
+                                b_val = b_row["premium_until"] if isinstance(b_row, dict) else b_row[0]
+                                if not b_val or b_val < b_ts:
+                                    if is_pg:
+                                        cursor.execute("UPDATE users SET is_premium = 1, premium_until = %s WHERE telegram_id = %s", (b_ts, b_uid))
+                                    else:
+                                        cursor.execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (b_ts, b_uid))
+            except Exception as b_err:
+                print(f"Error restoring from premium_users.json: {b_err}")
 
         # Restore Custom API Keys for active users
         keys_to_restore = [
@@ -981,17 +1042,38 @@ def update_user_quota(telegram_id: int, usage_count: int, last_date: str):
     add_user(telegram_id)
     db_execute("UPDATE users SET usage_count = ?, last_use_date = ? WHERE telegram_id = ?", (usage_count, last_date, telegram_id))
 
+def save_premium_backup():
+    """Saves active premium users to premium_users.json for permanent offline/restart recovery."""
+    try:
+        rows = db_fetchall("SELECT telegram_id, is_premium, premium_until FROM users WHERE is_premium = 1")
+        now = int(time.time())
+        active = []
+        for r in rows:
+            uid = r.get("telegram_id")
+            until = r.get("premium_until") or 0
+            if uid and until > now:
+                active.append({"telegram_id": int(uid), "premium_until": int(until)})
+        with open("premium_users.json", "w", encoding="utf-8") as f:
+            json.dump(active, f, indent=2)
+    except Exception as e:
+        print(f"Error saving premium backup: {e}")
+
 def activate_user_premium(telegram_id: int, days: int = 1):
-    """Activates premium status for a user starting from now."""
+    """Activates premium status for a user starting from now or extends existing subscription."""
     now = int(time.time())
-    new_expiry = now + (days * 86400)
     add_user(telegram_id)
+    user = get_user(telegram_id)
+    existing_until = (user.get("premium_until") or 0) if user else 0
+    base_time = max(now, existing_until)
+    new_expiry = base_time + (days * 86400)
     db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (new_expiry, telegram_id))
     print(f"Premium activated until {new_expiry} for User ID: {telegram_id}")
+    save_premium_backup()
 
 def deactivate_user_premium(telegram_id: int):
     """Deactivates premium status for a user."""
     db_execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (telegram_id,))
+    save_premium_backup()
 
 def is_user_premium(telegram_id: int) -> bool:
     user = get_user(telegram_id)
@@ -3410,9 +3492,12 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 
             # Also store raw KHQR MD5 if different
             if qr_payload:
-                raw_khqr_md5 = hashlib.md5(qr_payload.encode('utf-8')).hexdigest()
-                if raw_khqr_md5 != txn_id:
-                    add_pending_payment(raw_khqr_md5, user_id, checkout_msg.message_id, days)
+                try:
+                    raw_khqr_md5 = hashlib.md5(qr_payload.encode('utf-8')).hexdigest()
+                    if raw_khqr_md5 != txn_id:
+                        add_pending_payment(raw_khqr_md5, user_id, checkout_msg.message_id, days)
+                except Exception as md5_err:
+                    print(f"Error computing raw KHQR md5: {md5_err}")
                 
             # Start background auto-polling
             start_payment_polling(user_id, txn_id, checkout_msg.message_id, context.bot, days=days)
@@ -3573,11 +3658,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.8.2-admin-only-reset"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.8.3-fix-premium-persistence"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.8.2-admin-only-reset", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
+    return {"version": "2.8.3-fix-premium-persistence", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
@@ -3805,10 +3890,36 @@ async def payment_webhook(request: Request):
         data = await request.json()
         print("Received payment webhook data:", data)
         
-        status = str(data.get("status", "")).lower()
-        if status in ["success", "approved", "paid"]:
-            txn_ref = data.get("tran_id") or data.get("md5") or data.get("payway_tran_id") or data.get("real_tran_id")
-            amount = data.get("amount")
+        status_raw = data.get("status", "")
+        status_str = ""
+        if isinstance(status_raw, dict):
+            status_str = str(status_raw.get("message") or status_raw.get("code") or "").lower()
+        elif isinstance(status_raw, str):
+            status_str = status_raw.lower()
+        elif isinstance(status_raw, int):
+            status_str = "success" if status_raw == 200 else str(status_raw)
+            
+        data_obj = data.get("data") if isinstance(data.get("data"), dict) else {}
+        action = str(data_obj.get("action", "")).lower()
+        
+        is_paid = (
+            status_str in ["success", "approved", "paid", "00", "ok"]
+            or action in ["approved", "success", "paid", "payment"]
+            or is_jla_transaction_approved(data)
+            or data.get("approved") is True
+            or data.get("success") is True
+        )
+        
+        if is_paid:
+            txn_ref = (
+                data.get("tran_id")
+                or data.get("md5")
+                or data.get("payway_tran_id")
+                or data.get("real_tran_id")
+                or data_obj.get("tran_id")
+                or (status_raw.get("tran_id") if isinstance(status_raw, dict) else None)
+            )
+            amount = data.get("amount") or data_obj.get("amount")
             
             user_id = None
             days = None
