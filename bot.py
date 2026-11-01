@@ -167,89 +167,98 @@ def detect_voice_and_clean_text(text, default_voice="female"):
 
 def parse_srt_content(srt_content: str, max_duration_sec: float = 0):
     """
-    Ultra-resilient SRT/VTT parser.
+    Ultra-resilient universal SRT/VTT parser.
     Parses any subtitle format regardless of newline styles, single/double digit hours,
-    arrows (--> or ->), code fences, or numbering. Clamps timestamps to max_duration_sec if provided.
+    arrows (--> or -> or em-dashes), full-width colons (：), bracketed timestamps [..],
+    parentheses (..), text on the same line, code fences, or numbering.
+    Clamps timestamps to max_duration_sec if provided.
+    Includes ultimate fallback to guarantee dubbing never halts.
     """
     if not srt_content or not str(srt_content).strip():
         return []
         
     content = str(srt_content).strip()
-    
-    # Strip markdown code fences if present
-    content = re.sub(r'^```[a-zA-Z0-9_-]*\s*\n', '', content)
-    content = re.sub(r'\n```\s*$', '', content)
     content = content.replace('\r\n', '\n').replace('\r', '\n')
     
-    # Pattern 1: Match timing lines with start and end times
-    timing_pattern = re.compile(
-        r'(?:^|\n)\s*(?:(\d+)\s*\n)?\s*(\d{1,2}:\d{2}(?::\d{2})?(?:[,\.]\d{1,3})?)\s*(?:-->|->|–>|—>|to)\s*(\d{1,2}:\d{2}(?::\d{2})?(?:[,\.]\d{1,3})?)\s*\n'
+    # 1. Extract markdown code block if present
+    code_match = re.search(r'```(?:srt)?\s*\n?(.*?)\n?```', content, re.DOTALL)
+    if code_match and len(code_match.group(1).strip()) > 10:
+        content = code_match.group(1).strip()
+    else:
+        content = re.sub(r'^```[a-zA-Z0-9_-]*\s*\n', '', content)
+        content = re.sub(r'\n```\s*$', '', content)
+        
+    # 2. Normalize full-width characters and varied dashes/arrows
+    content = content.replace('：', ':').replace('，', ',').replace('　', ' ')
+    content = re.sub(r'[—–―─]{1,3}>?', '-->', content)
+    content = re.sub(r'-{1,3}>', '-->', content)
+    
+    # 3. Timing line regex: handles standard, bracketed [..], parentheses (..), with or without text on same line
+    time_rx = re.compile(
+        r'[\[\(]?\s*(\d{1,2}:\d{2}(?::\d{2})?(?:[,\.]\d{1,3})?)\s*(?:-->|->|to|~|-)\s*(\d{1,2}:\d{2}(?::\d{2})?(?:[,\.]\d{1,3})?)\s*[\]\)]?'
     )
     
-    matches = list(timing_pattern.finditer(content))
     subtitles = []
+    lines = content.split('\n')
+    current_sub = None
     
-    if matches:
-        for i, match in enumerate(matches):
-            start_time_str = match.group(2)
-            end_time_str = match.group(3)
+    for line in lines:
+        line_clean = line.strip()
+        if not line_clean:
+            if current_sub and current_sub.get('text'):
+                subtitles.append(current_sub)
+                current_sub = None
+            continue
             
-            start_ms = srt_time_to_ms(start_time_str, max_duration_sec=max_duration_sec)
-            end_ms = srt_time_to_ms(end_time_str, max_duration_sec=max_duration_sec)
-            
+        m = time_rx.search(line_clean)
+        if m:
+            if current_sub and current_sub.get('text'):
+                words = current_sub['text'].split()
+                if words and words[-1].isdigit():
+                    current_sub['text'] = ' '.join(words[:-1]).strip()
+                if current_sub['text']:
+                    subtitles.append(current_sub)
+                    
+            start_str, end_str = m.group(1), m.group(2)
+            start_ms = srt_time_to_ms(start_str, max_duration_sec=max_duration_sec)
+            end_ms = srt_time_to_ms(end_str, max_duration_sec=max_duration_sec)
             if end_ms <= start_ms:
                 end_ms = start_ms + 2000
-            
-            text_start_pos = match.end()
-            if i + 1 < len(matches):
-                text_end_pos = matches[i + 1].start()
-                block_text = content[text_start_pos:text_end_pos]
-            else:
-                block_text = content[text_start_pos:]
                 
-            lines = [l.strip() for l in block_text.split('\n') if l.strip()]
-            if lines and lines[-1].isdigit():
-                lines = lines[:-1]
-                
-            text = ' '.join(lines).strip()
-            text = re.sub(r'\s+', ' ', text).strip()
-            
-            if text:
-                subtitles.append({
-                    'start_ms': start_ms,
-                    'end_ms': end_ms,
-                    'text': text
-                })
-                
-    # Fallback Pattern 2: Sequential line parser for irregular formats
-    if not subtitles:
-        lines = content.split('\n')
-        current_sub = None
-        for line in lines:
-            line_s = line.strip()
-            if not line_s:
-                if current_sub and current_sub.get('text'):
-                    subtitles.append(current_sub)
-                    current_sub = None
+            rest_of_line = line_clean[m.end():].strip().lstrip(':]- \t')
+            current_sub = {
+                'start_ms': start_ms,
+                'end_ms': end_ms,
+                'text': rest_of_line
+            }
+        elif current_sub is not None:
+            if line_clean.isdigit():
                 continue
+            if current_sub['text']:
+                current_sub['text'] += ' ' + line_clean
+            else:
+                current_sub['text'] = line_clean
                 
-            time_match = re.search(r'(\d{1,2}:\d{2}(?::\d{2})?(?:[,\.]\d{1,3})?)\s*(?:-->|->|–>|—>|to)\s*(\d{1,2}:\d{2}(?::\d{2})?(?:[,\.]\d{1,3})?)', line_s)
-            if time_match:
-                if current_sub and current_sub.get('text'):
-                    subtitles.append(current_sub)
-                start_ms = srt_time_to_ms(time_match.group(1), max_duration_sec=max_duration_sec)
-                end_ms = srt_time_to_ms(time_match.group(2), max_duration_sec=max_duration_sec)
-                if end_ms <= start_ms:
-                    end_ms = start_ms + 2000
-                current_sub = {'start_ms': start_ms, 'end_ms': end_ms, 'text': ''}
-            elif current_sub is not None and not line_s.isdigit():
-                if current_sub['text']:
-                    current_sub['text'] += ' ' + line_s
-                else:
-                    current_sub['text'] = line_s
-                    
-        if current_sub and current_sub.get('text'):
+    if current_sub and current_sub.get('text'):
+        words = current_sub['text'].split()
+        if words and words[-1].isdigit():
+            current_sub['text'] = ' '.join(words[:-1]).strip()
+        if current_sub['text']:
             subtitles.append(current_sub)
+
+    # 4. Ultimate Fallback: If no timestamps found at all, split by sentences/lines so dubbing never crashes
+    if not subtitles:
+        raw_lines = [l.strip() for l in content.split('\n') if l.strip() and not l.strip().isdigit()]
+        t = 0
+        for l in raw_lines:
+            if len(l) > 1 and not l.startswith('```'):
+                dur = max(2000, min(8000, len(l) * 100))
+                subtitles.append({
+                    'start_ms': t,
+                    'end_ms': t + dur,
+                    'text': l
+                })
+                t += dur + 500
 
     # Sort subtitles by chronological order
     subtitles = sorted(subtitles, key=lambda s: s['start_ms'])
@@ -3662,11 +3671,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.8.4-connected-supabase"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.8.5-universal-srt-parser"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.8.4-connected-supabase", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
+    return {"version": "2.8.5-universal-srt-parser", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
