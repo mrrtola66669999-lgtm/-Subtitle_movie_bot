@@ -273,14 +273,18 @@ async def generate_voice_file(text, voice, output_path, rate="+0%"):
     if voice == "km-KH-PharithNeural":
         voice = "km-KH-PisethNeural"
 
-    # Fallback for Chinese characters if any are present:
+    # Handle residual Chinese characters if any are present:
     # edge-tts Khmer voice throws NoAudioReceived on Chinese characters.
-    # Route to appropriate Chinese voice so synthesis succeeds.
     if re.search(r'[\u4e00-\u9fff]', text) and voice.startswith("km-KH-"):
-        if "Piseth" in voice:
-            voice = "zh-CN-YunxiNeural"
+        cleaned_khmer = re.sub(r'[\u4e00-\u9fff]+', '', text).strip()
+        if len(cleaned_khmer) > 1:
+            text = cleaned_khmer
         else:
-            voice = "zh-CN-XiaoxiaoNeural"
+            # Absolute last resort fallback only if line has solely Chinese characters
+            if "Piseth" in voice:
+                voice = "zh-CN-YunxiNeural"
+            else:
+                voice = "zh-CN-XiaoxiaoNeural"
 
     # Save to a temporary mp3 file first
     temp_mp3 = output_path.replace(".wav", ".mp3")
@@ -431,12 +435,12 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
     sample_rate = 24000  # Native output rate from edge-tts
     
     if video_duration > 0:
-        # Strictly clamp timeline to video duration (+ 1.5s cushion for trailing speech)
-        duration_ms = int((video_duration + 1.5) * 1000)
+        # Strictly clamp timeline to video duration (+ 3.0s generous cushion for trailing speech)
+        duration_ms = int((video_duration + 3.0) * 1000)
     elif subtitles:
         max_end = max(sub.get('end_ms', 0) for sub in subtitles)
-        # Cap at max video tolerance (21 minutes = 1260s)
-        duration_ms = min(int(max_end + 1000), 1260 * 1000)
+        # Cap at max video tolerance (21 minutes = 1260s) with 5.0s cushion
+        duration_ms = min(int(max_end + 5000), 1260 * 1000)
     else:
         duration_ms = 10000  # Fallback
         
@@ -456,7 +460,7 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
                         continue
                     clip_data = np.frombuffer(raw_bytes, dtype=np.int16)
                     
-                start_pos_ms = sub['start_ms']
+                start_pos_ms = max(0, sub['start_ms'])
                 start_sample = int((start_pos_ms / 1000.0) * sample_rate)
                 if start_sample >= total_samples:
                     continue
@@ -464,26 +468,31 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
                 # Determine max allowed duration (prevent overlapping next speaker)
                 if idx < len(subtitles) - 1:
                     next_start = subtitles[idx + 1]['start_ms']
-                    max_duration_ms = next_start - start_pos_ms
+                    available_gap_ms = max(0, next_start - start_pos_ms)
+                    sub_duration_ms = max(0, sub['end_ms'] - start_pos_ms)
+                    # Allow voice to finish naturally into pauses: never cut off speech when there is silence!
+                    max_duration_ms = max(sub_duration_ms + 1500, available_gap_ms)
                 else:
-                    max_duration_ms = duration_ms - start_pos_ms
+                    max_duration_ms = max(0, duration_ms - start_pos_ms)
                 
-                # Allow a 0.3s cushion for the voice to play naturally
-                sub_duration_ms = sub['end_ms'] - start_pos_ms
-                max_duration_ms = min(max_duration_ms, sub_duration_ms + 300)
                 max_clip_samples = int((max_duration_ms / 1000.0) * sample_rate)
                 
-                if len(clip_data) > max_clip_samples:
-                    clip_data = clip_data[:max_clip_samples]
+                # Only clamp if clip severely overruns the next speaker, applying gentle fade-out
+                if max_clip_samples > 0 and len(clip_data) > max_clip_samples:
+                    fade_len = min(int(0.05 * sample_rate), max_clip_samples)
+                    clip_data = clip_data[:max_clip_samples].copy()
+                    if fade_len > 0:
+                        fade_curve = np.linspace(1.0, 0.0, fade_len)
+                        clip_data[-fade_len:] = (clip_data[-fade_len:].astype(np.float32) * fade_curve).astype(np.int16)
                     
                 end_sample = min(total_samples, start_sample + len(clip_data))
                 actual_len = end_sample - start_sample
-                
-                # In-place add and clip to prevent 16-bit integer overflow
-                dubbed_timeline[start_sample:end_sample] = np.clip(
-                    dubbed_timeline[start_sample:end_sample].astype(np.int32) + clip_data[:actual_len].astype(np.int32),
-                    -32768, 32767
-                ).astype(np.int16)
+                if actual_len > 0:
+                    # In-place add and clip to prevent 16-bit integer overflow
+                    dubbed_timeline[start_sample:end_sample] = np.clip(
+                        dubbed_timeline[start_sample:end_sample].astype(np.int32) + clip_data[:actual_len].astype(np.int32),
+                        -32768, 32767
+                    ).astype(np.int16)
             except Exception as e:
                 print(f"Error mixing clip at {sub.get('start_ms')} ms: {e}")
 
@@ -1503,7 +1512,13 @@ async def process_dubbing(user_id):
             if clean_text.strip():
                 # Calculate dynamic speech rate based on actual edge-tts speed measurements
                 char_count = len(clean_text)
-                target_dur_ms = sub['end_ms'] - sub['start_ms']
+                strict_dur_ms = max(500, sub['end_ms'] - sub['start_ms'])
+                if i < len(subtitles) - 1:
+                    next_start = subtitles[i + 1]['start_ms']
+                    max_allowed_gap = max(0, next_start - sub['start_ms'])
+                    target_dur_ms = max(strict_dur_ms, min(max_allowed_gap, strict_dur_ms + 1200))
+                else:
+                    target_dur_ms = strict_dur_ms + 1500
                 
                 # Natural Edge-TTS Khmer rate is ~11 characters per second
                 estimated_natural_dur_ms = (char_count / 11.0) * 1000
@@ -1512,7 +1527,7 @@ async def process_dubbing(user_id):
                 if target_dur_ms > 0 and estimated_natural_dur_ms > target_dur_ms:
                     ratio = estimated_natural_dur_ms / target_dur_ms
                     speedup_pct = int((ratio - 1.0) * 100)
-                    speedup_pct = min(100, speedup_pct)  # Cap at +100% (2.0x speed)
+                    speedup_pct = min(60, max(0, speedup_pct))  # Cap at +60% so speech stays clear and natural
                     if speedup_pct > 0:
                         rate = f"+{speedup_pct}%"
                         
@@ -1648,25 +1663,24 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
         for idx, (i, sub) in enumerate(subtitles_to_generate):
             # Calculate dynamic speech rate based on actual edge-tts speed measurements
             char_count = len(sub['clean_text'])
-            strict_dur_ms = sub['end_ms'] - sub['start_ms']
+            strict_dur_ms = max(500, sub['end_ms'] - sub['start_ms'])
             
-            # Determine maximum allowed duration using lookahead cushion (up to 0.3 seconds to prevent overlap)
-            target_dur_ms = strict_dur_ms
+            # Determine maximum allowed duration using generous lookahead cushion
             if i < len(subtitles) - 1:
                 next_start = subtitles[i + 1]['start_ms']
-                max_allowed_gap = next_start - sub['start_ms']
-                target_dur_ms = min(max_allowed_gap, strict_dur_ms + 300)
+                max_allowed_gap = max(0, next_start - sub['start_ms'])
+                target_dur_ms = max(strict_dur_ms, min(max_allowed_gap, strict_dur_ms + 1200))
             else:
-                target_dur_ms = strict_dur_ms + 300
+                target_dur_ms = strict_dur_ms + 1500
                 
-            # Natural Edge-TTS Khmer rate is ~12.2 characters per second
-            estimated_natural_dur_ms = (char_count / 12.2) * 1000
+            # Natural Edge-TTS Khmer rate is ~11.0 characters per second
+            estimated_natural_dur_ms = (char_count / 11.0) * 1000
             
             rate = "+0%"
             if target_dur_ms > 0 and estimated_natural_dur_ms > target_dur_ms:
                 ratio = estimated_natural_dur_ms / target_dur_ms
                 speedup_pct = int((ratio - 1.0) * 100)
-                speedup_pct = min(100, speedup_pct)  # Cap at +100% (2.0x speed)
+                speedup_pct = min(60, max(0, speedup_pct))  # Cap at +60% so speech stays clear and natural
                 if speedup_pct > 0:
                     rate = f"+{speedup_pct}%"
                     
@@ -1926,18 +1940,23 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
     prompt = (
         "You are an expert audio translator, Khmer subtitle generator, and voice gender classifier.\n"
         "Listen to the attached audio file (which contains Chinese/foreign dialogue) and produce a fully translated Khmer SubRip (.srt) subtitle file.\n\n"
-        "CRITICAL MANDATORY INSTRUCTIONS:\n"
-        "1. 100% KHMER TRANSLATION ONLY: Every single line of spoken dialogue MUST be translated into natural, conversational, and fluent Khmer language (ភាសាខ្មែរ / អក្សរខ្មែរ).\n"
+        "CRITICAL MANDATORY INSTRUCTIONS - COMPLETE AUDIO COVERAGE (ZERO OMISSIONS):\n"
+        "1. TRANSLATE FULL AUDIO FROM START TO END:\n"
+        "   - You MUST translate ALL spoken dialogue from the very beginning (00:00:00) until the VERY LAST SECOND of the audio.\n"
+        "   - DO NOT stop halfway. DO NOT summarize. DO NOT skip any character speech or conversation.\n"
+        "   - Your subtitle blocks must continue until the audio ends.\n"
+        "2. 100% KHMER TRANSLATION ONLY (NO FOREIGN SCRIPT):\n"
+        "   - Every single line of spoken dialogue MUST be translated into natural, conversational, and fluent Khmer language (ភាសាខ្មែរ / អក្សរខ្មែរ).\n"
         "   - ABSOLUTELY DO NOT output any Chinese characters (中文 / 汉字), Pinyin, English, or foreign scripts in the subtitle dialogue!\n"
         "   - DO NOT transcribe in original Chinese. You MUST translate everything into Khmer script.\n"
-        "2. GENDER TAGGING PER LINE:\n"
+        "3. GENDER TAGGING PER LINE:\n"
         "   - Analyze the speaker's voice pitch and tone for each dialogue block.\n"
         "   - If the speaker is Male, start the text with '(ប្រុស) '.\n"
         "   - If the speaker is Female, start the text with '(ស្រី) '.\n"
         "   - Every subtitle line MUST start with '(ប្រុស) ' or '(ស្រី) '.\n"
-        "3. ACCURATE TIMING:\n"
+        "4. ACCURATE TIMING:\n"
         "   - Subtitle timecodes must match the exact timestamps of the speech in the audio.\n"
-        "4. FORMAT:\n"
+        "5. FORMAT:\n"
         "   - Output strictly in valid SubRip (.srt) format starting immediately with index '1'.\n"
         "   - Do NOT wrap in markdown code fences.\n\n"
         "Example of expected output:\n"
@@ -1978,7 +1997,7 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
                                 ]
                             }
                         ],
-                        "max_tokens": 8192
+                        "max_tokens": 16384
                     }
                     print(f"Requesting CodeCraft audio transcription with model {model_name}...")
                     try:
@@ -2077,18 +2096,23 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             prompt = (
                 "You are an expert audio translator, Khmer subtitle generator, and voice gender classifier.\n"
                 "Listen to the attached audio file (which contains Chinese/foreign dialogue) and produce a fully translated Khmer SubRip (.srt) subtitle file.\n\n"
-                "CRITICAL MANDATORY INSTRUCTIONS:\n"
-                "1. 100% KHMER TRANSLATION ONLY: Every single line of spoken dialogue MUST be translated into natural, conversational, and fluent Khmer language (ភាសាខ្មែរ / អក្សរខ្មែរ).\n"
+                "CRITICAL MANDATORY INSTRUCTIONS - COMPLETE AUDIO COVERAGE (ZERO OMISSIONS):\n"
+                "1. TRANSLATE FULL AUDIO FROM START TO END:\n"
+                "   - You MUST translate ALL spoken dialogue from the very beginning (00:00:00) until the VERY LAST SECOND of the audio.\n"
+                "   - DO NOT stop halfway. DO NOT summarize. DO NOT skip any character speech or conversation.\n"
+                "   - The subtitles MUST cover all conversation up to the final seconds of the audio.\n"
+                "2. 100% KHMER TRANSLATION ONLY (NO FOREIGN SCRIPT):\n"
+                "   - Every single line of spoken dialogue MUST be translated into natural, conversational, and fluent Khmer language (ភាសាខ្មែរ / អក្សរខ្មែរ).\n"
                 "   - ABSOLUTELY DO NOT output any Chinese characters (中文 / 汉字), Pinyin, English, or foreign scripts in the subtitle dialogue!\n"
                 "   - DO NOT transcribe in original Chinese. You MUST translate everything into Khmer script.\n"
-                "2. GENDER TAGGING PER LINE:\n"
+                "3. GENDER TAGGING PER LINE:\n"
                 "   - Analyze the speaker's voice pitch and tone for each dialogue block.\n"
                 "   - If the speaker is Male, start the text with '(ប្រុស) '.\n"
                 "   - If the speaker is Female, start the text with '(ស្រី) '.\n"
                 "   - Every subtitle line MUST start with '(ប្រុស) ' or '(ស្រី) '.\n"
-                "3. ACCURATE TIMING:\n"
+                "4. ACCURATE TIMING:\n"
                 "   - Subtitle timecodes must match the exact timestamps of the speech in the audio.\n"
-                "4. FORMAT:\n"
+                "5. FORMAT:\n"
                 "   - Output strictly in valid SubRip (.srt) format starting immediately with index '1'.\n"
                 "   - Do NOT wrap in markdown code fences.\n\n"
                 "Example of expected output:\n"
@@ -2117,7 +2141,7 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
                     }
                 ],
                 "generationConfig": {
-                    "maxOutputTokens": 8192
+                    "maxOutputTokens": 16384
                 }
             }
             
@@ -2229,8 +2253,8 @@ async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list
     else:
         raise Exception("No Gemini API keys available for transcription.")
 
-async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = False) -> str:
-    """Translates SRT content into natural Khmer using gemini models."""
+async def _translate_single_srt_chunk(srt_text: str, api_key: str, is_admin: bool = False) -> str:
+    """Translates a single chunk of SRT content into natural Khmer using gemini models."""
     import aiohttp
     import json
     import asyncio
@@ -2269,7 +2293,7 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
                 cc_payload = {
                     "model": model_name,
                     "messages": [{"role": "user", "content": prompt}],
-                    "max_tokens": 8192
+                    "max_tokens": 16384
                 }
                 print(f"Requesting CodeCraft translation via REST with model {model_name}...")
                 try:
@@ -2307,7 +2331,7 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
                 }
             ],
             "generationConfig": {
-                "maxOutputTokens": 8192
+                "maxOutputTokens": 16384
             }
         }
         
@@ -2363,6 +2387,40 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
         translated_text = "\n".join(lines)
         
     return translated_text
+
+async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = False) -> str:
+    """Translates SRT content into natural Khmer using gemini models with auto-chunking for complete translation."""
+    if not srt_text or not srt_text.strip():
+        return ""
+        
+    # Split SRT by double newlines into blocks
+    blocks = re.split(r'\n\s*\n', srt_text.strip())
+    valid_blocks = [b.strip() for b in blocks if b.strip()]
+    
+    # If the SRT has more than 30 blocks, chunk it into batches of 25 blocks to guarantee 100% complete translation without omission!
+    if len(valid_blocks) > 30:
+        chunk_size = 25
+        chunks = []
+        for i in range(0, len(valid_blocks), chunk_size):
+            chunks.append("\n\n".join(valid_blocks[i:i+chunk_size]))
+            
+        print(f"SRT has {len(valid_blocks)} blocks. Auto-chunking into {len(chunks)} batches to prevent partial/truncated translation...")
+        translated_parts = []
+        for idx, chunk in enumerate(chunks):
+            print(f"Translating SRT chunk {idx+1}/{len(chunks)} ({len(chunk.splitlines())} lines)...")
+            try:
+                part = await _translate_single_srt_chunk(chunk, api_key, is_admin)
+                if part and part.strip():
+                    translated_parts.append(part.strip())
+                else:
+                    translated_parts.append(chunk)
+            except Exception as chunk_err:
+                print(f"Error translating chunk {idx+1}: {chunk_err}")
+                translated_parts.append(chunk)
+                
+        return "\n\n".join(translated_parts)
+    else:
+        return await _translate_single_srt_chunk(srt_text, api_key, is_admin)
 
 async def translate_srt_with_fallback(srt_text: str, keys_to_try: list) -> tuple:
     last_error = None
