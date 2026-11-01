@@ -775,7 +775,11 @@ def generate_khqr_string(account_id: str, name: str, city: str, amount: float, t
     """Generates the user's exact working static P2P KHQR payload string to guarantee 100% scan success."""
     return "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
 
-DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://movie_bot_bot_user:nufoXY06kodrT9p1kDmAzOboOOI1DnkF@dpg-daviedm7bikc73e6gufg-a/movie_bot_bot")
+SUPABASE_DATABASE_URL = "postgresql://postgres.wngtbltapihzsrqdmxbq:22331995Aaaaaa@aws-0-eu-west-1.pooler.supabase.com:5432/postgres"
+DATABASE_URL = os.environ.get("DATABASE_URL")
+if not DATABASE_URL or "dpg-daviedm7bikc73e6gufg-a" in DATABASE_URL:
+    DATABASE_URL = SUPABASE_DATABASE_URL
+
 if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
@@ -3658,11 +3662,11 @@ global_application = None
 @app.get("/ping")
 @app.get("/health")
 def read_root():
-    return {"status": "ok", "message": "Bot is running!", "version": "2.8.3-fix-premium-persistence"}
+    return {"status": "ok", "message": "Bot is running!", "version": "2.8.4-connected-supabase"}
 
 @app.get("/version")
 def read_version():
-    return {"version": "2.8.3-fix-premium-persistence", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
+    return {"version": "2.8.4-connected-supabase", "edge_tts": "7.3.1", "codecraft": "enabled", "max_video_minutes": 20}
 
 # Duplicate debug-db endpoint removed (using the one below which prints all fields including custom key)
 
