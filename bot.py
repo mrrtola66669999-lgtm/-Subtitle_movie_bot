@@ -4270,6 +4270,7 @@ async def give_premium_command(update: Update, context: ContextTypes.DEFAULT_TYP
         new_until = base_time + (days * 86400)
         
         db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (new_until, target_id))
+        save_premium_backup()
         
         # Calculate human readable expiry date in Cambodia timezone (UTC+7)
         expiry_dt = datetime.fromtimestamp(new_until, tz=timezone(timedelta(hours=7)))
