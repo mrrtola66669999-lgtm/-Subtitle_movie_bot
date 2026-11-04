@@ -73,7 +73,12 @@ from pydub import AudioSegment
 load_dotenv()
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or "8826256703:AAED8Z-iIMW9UJxc7YpSMOta8gKXtiMchHQ"
 DEFAULT_SYSTEM_API_KEY = os.getenv("DEFAULT_SYSTEM_API_KEY") or "cc_EoCiGSq3gdSlLuBEhZlpxeARBQyqGXkxpffPNNRElLmpPHaA"
-BACKUP_GEMINI_API_KEY = os.getenv("BACKUP_GEMINI_API_KEY") or "AQ.Ab8RN6Jh9Uh7W8zgaow5SzCLG9AjeF-4NE3BarF2ulpwYMF43g"
+GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or "AQ.Ab8RN6Lcl-La34BgWMa7TLioRxTECP5E5WKSgZslgqZsWmctXw"
+BACKUP_GEMINI_API_KEY = os.getenv("BACKUP_GEMINI_API_KEY") or "AQ.Ab8RN6KdncHqv85Imwsi9TwWbXNHeUWvU4xCo8rWp1z9VoY_kg"
+GEMINI_API_KEYS_POOL = [
+    "AQ.Ab8RN6Lcl-La34BgWMa7TLioRxTECP5E5WKSgZslgqZsWmctXw",
+    "AQ.Ab8RN6KdncHqv85Imwsi9TwWbXNHeUWvU4xCo8rWp1z9VoY_kg"
+]
 
 # Temporary directories configuration
 DOWNLOAD_DIR = "temp_files"
@@ -178,10 +183,12 @@ def parse_srt_content(srt_content: str, max_duration_sec: float = 0):
         return []
         
     content = str(srt_content).strip()
+    # Normalize escaped newlines and linebreaks
+    content = content.replace('\\r\\n', '\n').replace('\\n', '\n').replace('\\t', ' ')
     content = content.replace('\r\n', '\n').replace('\r', '\n')
     
     # 1. Extract markdown code block if present
-    code_match = re.search(r'```(?:srt)?\s*\n?(.*?)\n?```', content, re.DOTALL)
+    code_match = re.search(r'```(?:[a-zA-Z0-9_-]*)\s*\n?(.*?)\n?```', content, re.DOTALL)
     if code_match and len(code_match.group(1).strip()) > 10:
         content = code_match.group(1).strip()
     else:
@@ -246,19 +253,35 @@ def parse_srt_content(srt_content: str, max_duration_sec: float = 0):
         if current_sub['text']:
             subtitles.append(current_sub)
 
-    # 4. Ultimate Fallback: If no timestamps found at all, split by sentences/lines so dubbing never crashes
+    # 4. Fallback for single timestamp per line (e.g. "[00:01:23] Text" or "00:01:23 Text")
+    if not subtitles:
+        single_rx = re.compile(r'^[\[\(]?\s*(\d{1,2}:\d{2}(?::\d{2})?(?:[,\.]\d{1,3})?)\s*[\]\)]?\s*[:\-]?\s*(.+)$')
+        raw_lines = [l.strip() for l in content.split('\n') if l.strip() and not l.strip().isdigit()]
+        for l in raw_lines:
+            sm = single_rx.match(l)
+            if sm:
+                t_str, txt = sm.group(1), sm.group(2).strip()
+                t_ms = srt_time_to_ms(t_str, max_duration_sec=max_duration_sec)
+                subtitles.append({
+                    'start_ms': t_ms,
+                    'end_ms': t_ms + 2500,
+                    'text': txt
+                })
+
+    # 5. Ultimate Fallback: If no timestamps found at all, split by sentences/lines so dubbing NEVER halts
     if not subtitles:
         raw_lines = [l.strip() for l in content.split('\n') if l.strip() and not l.strip().isdigit()]
         t = 0
         for l in raw_lines:
-            if len(l) > 1 and not l.startswith('```'):
-                dur = max(2000, min(8000, len(l) * 100))
+            clean_l = l.strip().strip('`"\' ')
+            if len(clean_l) > 0 and not clean_l.startswith('```'):
+                dur = max(2000, min(8000, len(clean_l) * 110))
                 subtitles.append({
                     'start_ms': t,
                     'end_ms': t + dur,
-                    'text': l
+                    'text': clean_l
                 })
-                t += dur + 500
+                t += dur + 400
 
     # Sort subtitles by chronological order
     subtitles = sorted(subtitles, key=lambda s: s['start_ms'])
@@ -465,21 +488,24 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
                 if start_sample >= total_samples:
                     continue
                 
-                # Determine max allowed duration (prevent overlapping next speaker)
+                # Determine max allowed duration (STRICTLY prevent overlapping next speaker!)
                 if idx < len(subtitles) - 1:
                     next_start = subtitles[idx + 1]['start_ms']
-                    available_gap_ms = max(0, next_start - start_pos_ms)
-                    sub_duration_ms = max(0, sub['end_ms'] - start_pos_ms)
-                    # Allow voice to finish naturally into pauses: never cut off speech when there is silence!
-                    max_duration_ms = max(sub_duration_ms + 1500, available_gap_ms)
+                    available_gap_ms = next_start - start_pos_ms
+                    if available_gap_ms > 0:
+                        # Allow speech to fill up to next_start with a tiny 40ms breathing gap to prevent voice overlap!
+                        max_duration_ms = max(250, available_gap_ms - 40)
+                    else:
+                        sub_duration_ms = max(250, sub.get('end_ms', start_pos_ms + 1000) - start_pos_ms)
+                        max_duration_ms = sub_duration_ms
                 else:
-                    max_duration_ms = max(0, duration_ms - start_pos_ms)
+                    max_duration_ms = max(250, duration_ms - start_pos_ms)
                 
                 max_clip_samples = int((max_duration_ms / 1000.0) * sample_rate)
                 
-                # Only clamp if clip severely overruns the next speaker, applying gentle fade-out
+                # Clamp clip so it NEVER overlaps the next speaker, applying gentle fade-out
                 if max_clip_samples > 0 and len(clip_data) > max_clip_samples:
-                    fade_len = min(int(0.05 * sample_rate), max_clip_samples)
+                    fade_len = min(int(0.04 * sample_rate), max_clip_samples)
                     clip_data = clip_data[:max_clip_samples].copy()
                     if fade_len > 0:
                         fade_curve = np.linspace(1.0, 0.0, fade_len)
@@ -793,7 +819,7 @@ def generate_khqr_string(account_id: str, name: str, city: str, amount: float, t
     """Generates the user's exact working static P2P KHQR payload string to guarantee 100% scan success."""
     return "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
 
-SUPABASE_DATABASE_URL = "postgresql://postgres.wngtbltapihzsrqdmxbq:22331995Aaaaaa@aws-0-eu-west-1.pooler.supabase.com:5432/postgres"
+SUPABASE_DATABASE_URL = "postgresql://postgres:22331995Aaaaaa@db.wngtpltapihzsqdmxbq.supabase.co:5432/postgres"
 DATABASE_URL = os.environ.get("DATABASE_URL")
 if not DATABASE_URL or "dpg-daviedm7bikc73e6gufg-a" in DATABASE_URL:
     DATABASE_URL = SUPABASE_DATABASE_URL
@@ -814,6 +840,9 @@ def get_db_connection():
         if _active_db_url:
             candidate_urls.append(_active_db_url)
         candidate_urls.append(DATABASE_URL)
+        direct_url = "postgresql://postgres:22331995Aaaaaa@db.wngtpltapihzsqdmxbq.supabase.co:5432/postgres"
+        if direct_url not in candidate_urls:
+            candidate_urls.append(direct_url)
         if "@dpg-" in DATABASE_URL and not ".render.com" in DATABASE_URL:
             ext_url = DATABASE_URL
             if "/movie_bot_bot" in ext_url:
@@ -1458,11 +1487,11 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def process_dubbing(user_id):
     """Main pipeline for processing video dubbing."""
     video_path = user_data[user_id]["video"]
-    srt_content = user_data[user_id]["srt_text"]
+    srt_content = user_data[user_id].get("srt_text") or ""
     output_video_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_output.mp4")
     
     # Auto-detect if SRT contains Chinese characters and translate to Khmer
-    if re.search(r'[\u4e00-\u9fff]', srt_content):
+    if srt_content and re.search(r'[\u4e00-\u9fff]', srt_content):
         print(f"Chinese characters found in SRT for user {user_id}. Auto-translating to Khmer...")
         db_user = get_user(user_id)
         user_key = db_user.get("custom_api_key") if db_user else None
@@ -1471,7 +1500,7 @@ async def process_dubbing(user_id):
         if user_key and user_key.strip():
             try:
                 translated_srt = await translate_srt_to_khmer(srt_content, user_key.strip(), False)
-                if translated_srt and len(translated_srt.strip()) > 0:
+                if translated_srt and len(translated_srt.strip()) > 0 and parse_srt_content(translated_srt):
                     srt_content = translated_srt
                     user_data[user_id]["srt_text"] = srt_content
                     print("Auto-translation in process_dubbing succeeded.")
@@ -1481,6 +1510,15 @@ async def process_dubbing(user_id):
     # 1. Parse SRT
     video_duration = get_video_duration(video_path) if video_path else 0.0
     subtitles = parse_srt_content(srt_content, max_duration_sec=video_duration)
+    if not subtitles:
+        # Safety fallback: Try reading auto_srt_disk if present
+        auto_srt_disk = user_data[user_id].get("srt_path") or os.path.join(DOWNLOAD_DIR, f"{user_id}_auto_generated.srt")
+        if os.path.exists(auto_srt_disk):
+            try:
+                with open(auto_srt_disk, "r", encoding="utf-8", errors="replace") as f_disk:
+                    subtitles = parse_srt_content(f_disk.read(), max_duration_sec=video_duration)
+            except Exception:
+                pass
     if not subtitles:
         raise Exception("មិនអាចស្វែងរក timing ឬ text ក្នុង File/Text SRT បានទេ។")
         
@@ -1515,19 +1553,23 @@ async def process_dubbing(user_id):
                 strict_dur_ms = max(500, sub['end_ms'] - sub['start_ms'])
                 if i < len(subtitles) - 1:
                     next_start = subtitles[i + 1]['start_ms']
-                    max_allowed_gap = max(0, next_start - sub['start_ms'])
-                    target_dur_ms = max(strict_dur_ms, min(max_allowed_gap, strict_dur_ms + 1200))
+                    max_allowed_gap = next_start - sub['start_ms']
+                    if max_allowed_gap > 0:
+                        target_dur_ms = min(max_allowed_gap - 60, strict_dur_ms + 1000)
+                        target_dur_ms = max(300, target_dur_ms)
+                    else:
+                        target_dur_ms = strict_dur_ms
                 else:
-                    target_dur_ms = strict_dur_ms + 1500
+                    target_dur_ms = strict_dur_ms + 2000
                 
-                # Natural Edge-TTS Khmer rate is ~11 characters per second
+                # Natural Edge-TTS Khmer rate is ~11.0 characters per second
                 estimated_natural_dur_ms = (char_count / 11.0) * 1000
                 
                 rate = "+0%"
                 if target_dur_ms > 0 and estimated_natural_dur_ms > target_dur_ms:
                     ratio = estimated_natural_dur_ms / target_dur_ms
                     speedup_pct = int((ratio - 1.0) * 100)
-                    speedup_pct = min(60, max(0, speedup_pct))  # Cap at +60% so speech stays clear and natural
+                    speedup_pct = min(85, max(0, speedup_pct))  # Cap at +85% to fit speech without overlap
                     if speedup_pct > 0:
                         rate = f"+{speedup_pct}%"
                         
@@ -1567,12 +1609,12 @@ async def process_dubbing(user_id):
 async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None, voice_label=""):
     """Main pipeline for generating dubbed audio track only with progress updates."""
     video_path = user_data[user_id]["video"]
-    srt_content = user_data[user_id]["srt_text"]
+    srt_content = user_data[user_id].get("srt_text") or ""
     import time
     output_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_dubbed_final_{int(time.time())}.mp3")
     
     # Auto-detect if SRT contains Chinese characters and translate to Khmer
-    if re.search(r'[\u4e00-\u9fff]', srt_content):
+    if srt_content and re.search(r'[\u4e00-\u9fff]', srt_content):
         print(f"Chinese characters found in SRT for user {user_id}. Auto-translating to Khmer before dubbing...")
         db_user = get_user(user_id)
         user_key = db_user.get("custom_api_key") if db_user else None
@@ -1589,7 +1631,7 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
                     except Exception:
                         pass
                 translated_srt = await translate_srt_to_khmer(srt_content, user_key.strip(), False)
-                if translated_srt and len(translated_srt.strip()) > 0:
+                if translated_srt and len(translated_srt.strip()) > 0 and parse_srt_content(translated_srt):
                     srt_content = translated_srt
                     user_data[user_id]["srt_text"] = srt_content
                     print("Auto-translation in process_dubbing_audio succeeded.")
@@ -1599,6 +1641,15 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
     # 1. Parse SRT
     video_duration = get_video_duration(video_path) if video_path else 0.0
     subtitles = parse_srt_content(srt_content, max_duration_sec=video_duration)
+    if not subtitles:
+        # Safety fallback: Try reading auto_srt_disk if present
+        auto_srt_disk = user_data[user_id].get("srt_path") or os.path.join(DOWNLOAD_DIR, f"{user_id}_auto_generated.srt")
+        if os.path.exists(auto_srt_disk):
+            try:
+                with open(auto_srt_disk, "r", encoding="utf-8", errors="replace") as f_disk:
+                    subtitles = parse_srt_content(f_disk.read(), max_duration_sec=video_duration)
+            except Exception:
+                pass
     if not subtitles:
         raise Exception("មិនអាចស្វែងរក timing ឬ text ក្នុង File/Text SRT បានទេ។")
     
@@ -1665,13 +1716,17 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
             char_count = len(sub['clean_text'])
             strict_dur_ms = max(500, sub['end_ms'] - sub['start_ms'])
             
-            # Determine maximum allowed duration using generous lookahead cushion
+            # Determine maximum allowed duration so speech strictly fits before next speaker
             if i < len(subtitles) - 1:
                 next_start = subtitles[i + 1]['start_ms']
-                max_allowed_gap = max(0, next_start - sub['start_ms'])
-                target_dur_ms = max(strict_dur_ms, min(max_allowed_gap, strict_dur_ms + 1200))
+                max_allowed_gap = next_start - sub['start_ms']
+                if max_allowed_gap > 0:
+                    target_dur_ms = min(max_allowed_gap - 60, strict_dur_ms + 1000)
+                    target_dur_ms = max(300, target_dur_ms)
+                else:
+                    target_dur_ms = strict_dur_ms
             else:
-                target_dur_ms = strict_dur_ms + 1500
+                target_dur_ms = strict_dur_ms + 2000
                 
             # Natural Edge-TTS Khmer rate is ~11.0 characters per second
             estimated_natural_dur_ms = (char_count / 11.0) * 1000
@@ -1680,7 +1735,7 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
             if target_dur_ms > 0 and estimated_natural_dur_ms > target_dur_ms:
                 ratio = estimated_natural_dur_ms / target_dur_ms
                 speedup_pct = int((ratio - 1.0) * 100)
-                speedup_pct = min(60, max(0, speedup_pct))  # Cap at +60% so speech stays clear and natural
+                speedup_pct = min(85, max(0, speedup_pct))  # Cap at +85% to fit speech without overlap
                 if speedup_pct > 0:
                     rate = f"+{speedup_pct}%"
                     
@@ -2155,11 +2210,11 @@ async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = 
             
             # Resilient models list: prioritize ultra-reliable, high-quota flash-lite models
             models_to_try = [
-                "gemini-3.5-flash-lite",
-                "gemini-flash-lite-latest",
-                "gemini-3.1-flash-lite",
-                "gemini-3.6-flash",
+                "gemini-2.5-flash",
                 "gemini-3.5-flash",
+                "gemini-3.5-flash-lite",
+                "gemini-3.6-flash",
+                "gemini-3.7-flash",
                 "gemini-flash-latest"
             ]
             
@@ -2321,7 +2376,8 @@ async def _translate_single_srt_chunk(srt_text: str, api_key: str, is_admin: boo
             return translated_text.strip()
         else:
             print("CodeCraft translation unavailable, falling back to Google Gemini REST API...")
-            clean_key = BACKUP_GEMINI_API_KEY
+            clean_key = GEMINI_API_KEY
+            
         payload = {
             "contents": [
                 {
@@ -2335,47 +2391,62 @@ async def _translate_single_srt_chunk(srt_text: str, api_key: str, is_admin: boo
             }
         }
         
-        headers = {
-            "X-goog-api-key": clean_key,
-            "Content-Type": "application/json"
-        }
         timeout_gen = aiohttp.ClientTimeout(total=180, sock_read=180)
         
         models_to_try = [
-            "gemini-3.5-flash-lite",
-            "gemini-flash-lite-latest",
-            "gemini-3.1-flash-lite",
-            "gemini-3.6-flash",
+            "gemini-2.5-flash",
             "gemini-3.5-flash",
+            "gemini-3.5-flash-lite",
+            "gemini-3.6-flash",
+            "gemini-3.7-flash",
             "gemini-flash-latest"
         ]
         
         gen_text = ""
         success = False
         
+        # Build candidate Gemini keys pool
+        candidate_keys = []
+        if clean_key and not clean_key.startswith("cc_"):
+            candidate_keys.append(clean_key)
+        for k_pool in [GEMINI_API_KEY, BACKUP_GEMINI_API_KEY] + GEMINI_API_KEYS_POOL:
+            if k_pool and k_pool not in candidate_keys:
+                candidate_keys.append(k_pool)
+                
         async with aiohttp.ClientSession() as session:
-            for model_name in models_to_try:
-                generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
-                print(f"Requesting translation via REST with model {model_name}...")
-                try:
-                    async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
-                        gen_text = await resp.text()
-                        if resp.status == 200:
-                            success = True
-                            print(f"Translation SUCCESS with model {model_name}")
-                            break
-                        elif resp.status in [503, 429, 404]:
-                            print(f"Model {model_name} returned status {resp.status}. Trying next available model...")
-                            continue
-                except Exception as post_err:
-                    print(f"Model {model_name} request error: {post_err}")
-                    continue
+            for g_key in candidate_keys:
+                headers = {
+                    "X-goog-api-key": g_key,
+                    "Content-Type": "application/json"
+                }
+                for model_name in models_to_try:
+                    generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+                    try:
+                        async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
+                            gen_text = await resp.text()
+                            if resp.status == 200:
+                                success = True
+                                print(f"Translation SUCCESS with model {model_name} (key ending in ...{g_key[-6:]})")
+                                break
+                            elif resp.status in [503, 429, 404, 400, 402]:
+                                print(f"Model {model_name} with key ...{g_key[-6:]} returned status {resp.status}. Trying next...")
+                                continue
+                    except Exception as post_err:
+                        print(f"Model {model_name} request error: {post_err}")
+                        continue
+                if success:
+                    break
                             
-        if not success:
-            raise Exception(f"Translation failed: {gen_text}")
+        if not success or not gen_text:
+            print("Gemini translation API failed on all keys/models. Returning original text.")
+            return srt_text
             
-        gen_json = json.loads(gen_text)
-        translated_text = gen_json["candidates"][0]["content"]["parts"][0]["text"]
+        try:
+            gen_json = json.loads(gen_text)
+            translated_text = gen_json["candidates"][0]["content"]["parts"][0]["text"]
+        except Exception as parse_e:
+            print(f"Error parsing Gemini response JSON: {parse_e}. Returning original text.")
+            return srt_text
     
     # Clean markdown formatting if any
     if translated_text.strip().startswith("```"):
@@ -2965,6 +3036,11 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             return
 
         keys_to_try = [(custom_key.strip(), False)]
+        if custom_key.strip() != DEFAULT_SYSTEM_API_KEY:
+            keys_to_try.append((DEFAULT_SYSTEM_API_KEY, True))
+        for k_pool in GEMINI_API_KEYS_POOL:
+            if (k_pool, True) not in keys_to_try:
+                keys_to_try.append((k_pool, True))
             
         try:
             # Perform translation
@@ -3165,6 +3241,11 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         keys_to_try = [(custom_key.strip(), False)]
         if custom_key.strip() != DEFAULT_SYSTEM_API_KEY:
             keys_to_try.append((DEFAULT_SYSTEM_API_KEY, True))
+        for k_pool in GEMINI_API_KEYS_POOL:
+            if (k_pool, True) not in keys_to_try:
+                keys_to_try.append((k_pool, True))
+        if custom_key.strip() != DEFAULT_SYSTEM_API_KEY:
+            keys_to_try.append((DEFAULT_SYSTEM_API_KEY, True))
                 
         original_mp3_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_bgm.mp3")
         if not os.path.exists(original_mp3_path):
@@ -3278,6 +3359,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 auto_srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_auto_generated.srt")
                 with open(auto_srt_path, "w", encoding="utf-8") as srt_file:
                     srt_file.write(srt_text)
+                user_data[user_id]["srt_path"] = auto_srt_path
                     
                 if is_admin_used or (custom_key and custom_key.startswith("cc_")):
                     caption_text = (
@@ -3297,8 +3379,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                         filename=f"auto_subtitles_{user_id}.srt",
                         caption=caption_text
                     )
-                if os.path.exists(auto_srt_path):
-                    os.remove(auto_srt_path)
+                # Keep auto_srt_path on disk as safety fallback until dubbing completes
                     
                 old_msg_id = user_data[user_id].get("voice_select_message_id")
                 if old_msg_id:
