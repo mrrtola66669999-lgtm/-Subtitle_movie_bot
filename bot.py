@@ -3781,9 +3781,6 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                         title=audio_title,
                         performer="Subtitle Movie Bot",
                         caption=caption_text,
-                        reply_markup=InlineKeyboardMarkup([
-                            [InlineKeyboardButton("🤖 Bot ទាញយកវីដេអូ", url="https://t.me/Downloadvideopro168_bot")]
-                        ]),
                         write_timeout=300,
                         read_timeout=300,
                         connect_timeout=60
