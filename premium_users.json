@@ -1,26 +1,54 @@
 [
   {
-    "telegram_id": 1043240083,
-    "premium_until": 1825076017
-  },
-  {
-    "telegram_id": 1076261221,
-    "premium_until": 1798368360
-  },
-  {
-    "telegram_id": 1613154412,
-    "premium_until": 1794834537
-  },
-  {
     "telegram_id": 1888512232,
-    "premium_until": 1794500370
+    "premium_until": 1794503070
   },
   {
     "telegram_id": 1950621786,
-    "premium_until": 1794553413
+    "premium_until": 1794553470
+  },
+  {
+    "telegram_id": 1613154412,
+    "premium_until": 1794837870
+  },
+  {
+    "telegram_id": 654068533,
+    "premium_until": 1795068270
+  },
+  {
+    "telegram_id": 693337492,
+    "premium_until": 1795748670
+  },
+  {
+    "telegram_id": 1606029720,
+    "premium_until": 1795964670
+  },
+  {
+    "telegram_id": 6484214303,
+    "premium_until": 1796047470
   },
   {
     "telegram_id": 7552264514,
-    "premium_until": 1796144399
+    "premium_until": 1796144670
+  },
+  {
+    "telegram_id": 7566794522,
+    "premium_until": 1796184270
+  },
+  {
+    "telegram_id": 1076261221,
+    "premium_until": 1798369470
+  },
+  {
+    "telegram_id": 712626518,
+    "premium_until": 1798725870
+  },
+  {
+    "telegram_id": 6056339884,
+    "premium_until": 1800194670
+  },
+  {
+    "telegram_id": 1043240083,
+    "premium_until": 1825077870
   }
 ]

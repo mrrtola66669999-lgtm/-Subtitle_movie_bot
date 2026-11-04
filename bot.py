@@ -2378,76 +2378,77 @@ async def _translate_single_srt_chunk(srt_text: str, api_key: str, is_admin: boo
             print("CodeCraft translation unavailable, falling back to Google Gemini REST API...")
             clean_key = GEMINI_API_KEY
             
-        payload = {
-            "contents": [
-                {
-                    "parts": [
-                        {"text": prompt}
-                    ]
-                }
-            ],
-            "generationConfig": {
-                "maxOutputTokens": 16384
+    # Gemini translation fallback engine
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {"text": prompt}
+                ]
             }
+        ],
+        "generationConfig": {
+            "maxOutputTokens": 16384
         }
-        
-        timeout_gen = aiohttp.ClientTimeout(total=180, sock_read=180)
-        
-        models_to_try = [
-            "gemini-2.5-flash",
-            "gemini-3.5-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-3.6-flash",
-            "gemini-3.7-flash",
-            "gemini-flash-latest"
-        ]
-        
-        gen_text = ""
-        success = False
-        
-        # Build candidate Gemini keys pool
-        candidate_keys = []
-        if clean_key and not clean_key.startswith("cc_"):
-            candidate_keys.append(clean_key)
-        for k_pool in [GEMINI_API_KEY, BACKUP_GEMINI_API_KEY] + GEMINI_API_KEYS_POOL:
-            if k_pool and k_pool not in candidate_keys:
-                candidate_keys.append(k_pool)
-                
-        async with aiohttp.ClientSession() as session:
-            for g_key in candidate_keys:
-                headers = {
-                    "X-goog-api-key": g_key,
-                    "Content-Type": "application/json"
-                }
-                for model_name in models_to_try:
-                    generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
-                    try:
-                        async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
-                            gen_text = await resp.text()
-                            if resp.status == 200:
-                                success = True
-                                print(f"Translation SUCCESS with model {model_name} (key ending in ...{g_key[-6:]})")
-                                break
-                            elif resp.status in [503, 429, 404, 400, 402]:
-                                print(f"Model {model_name} with key ...{g_key[-6:]} returned status {resp.status}. Trying next...")
-                                continue
-                    except Exception as post_err:
-                        print(f"Model {model_name} request error: {post_err}")
-                        continue
-                if success:
-                    break
-                            
-        if not success or not gen_text:
-            print("Gemini translation API failed on all keys/models. Returning original text.")
-            return srt_text
-            
-        try:
-            gen_json = json.loads(gen_text)
-            translated_text = gen_json["candidates"][0]["content"]["parts"][0]["text"]
-        except Exception as parse_e:
-            print(f"Error parsing Gemini response JSON: {parse_e}. Returning original text.")
-            return srt_text
+    }
     
+    timeout_gen = aiohttp.ClientTimeout(total=180, sock_read=180)
+    
+    models_to_try = [
+        "gemini-2.5-flash",
+        "gemini-3.5-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3.7-flash",
+        "gemini-flash-latest"
+    ]
+    
+    gen_text = ""
+    success = False
+    
+    # Build candidate Gemini keys pool
+    candidate_keys = []
+    if clean_key and not clean_key.startswith("cc_"):
+        candidate_keys.append(clean_key)
+    for k_pool in [GEMINI_API_KEY, BACKUP_GEMINI_API_KEY] + GEMINI_API_KEYS_POOL:
+        if k_pool and k_pool not in candidate_keys:
+            candidate_keys.append(k_pool)
+            
+    async with aiohttp.ClientSession() as session:
+        for g_key in candidate_keys:
+            headers = {
+                "X-goog-api-key": g_key,
+                "Content-Type": "application/json"
+            }
+            for model_name in models_to_try:
+                generate_url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+                try:
+                    async with session.post(generate_url, headers=headers, json=payload, timeout=timeout_gen) as resp:
+                        gen_text = await resp.text()
+                        if resp.status == 200:
+                            success = True
+                            print(f"Translation SUCCESS with model {model_name} (key ending in ...{g_key[-6:]})")
+                            break
+                        elif resp.status in [503, 429, 404, 400, 402]:
+                            print(f"Model {model_name} with key ...{g_key[-6:]} returned status {resp.status}. Trying next...")
+                            continue
+                except Exception as post_err:
+                    print(f"Model {model_name} request error: {post_err}")
+                    continue
+            if success:
+                break
+                        
+    if not success or not gen_text:
+        print("Gemini translation API failed on all keys/models. Returning original text.")
+        return srt_text
+        
+    try:
+        gen_json = json.loads(gen_text)
+        translated_text = gen_json["candidates"][0]["content"]["parts"][0]["text"]
+    except Exception as parse_e:
+        print(f"Error parsing Gemini response JSON: {parse_e}. Returning original text.")
+        return srt_text
+
     # Clean markdown formatting if any
     if translated_text.strip().startswith("```"):
         lines = translated_text.strip().split("\n")
@@ -2457,7 +2458,7 @@ async def _translate_single_srt_chunk(srt_text: str, api_key: str, is_admin: boo
             lines = lines[:-1]
         translated_text = "\n".join(lines)
         
-    return translated_text
+    return translated_text.strip()
 
 async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = False) -> str:
     """Translates SRT content into natural Khmer using gemini models with auto-chunking for complete translation."""
@@ -3993,6 +3994,42 @@ def activate_user_endpoint(user_id: int, days: int = 30):
     except Exception as e:
         return {"error": str(e)}
 
+@app.get("/sync-exact-premium")
+def sync_exact_premium_endpoint():
+    try:
+        now = int(time.time())
+        exact_premium_users = [
+            (1888512232, 8, 4),
+            (1950621786, 8, 18),
+            (1613154412, 12, 1),
+            (654068533, 14, 17),
+            (693337492, 22, 14),
+            (1606029720, 25, 2),
+            (6484214303, 26, 1),
+            (7552264514, 27, 4),
+            (7566794522, 27, 15),
+            (1076261221, 52, 22),
+            (712626518, 57, 1),
+            (6056339884, 74, 1),
+            (1043240083, 362, 1)
+        ]
+        target_ids = [u[0] for u in exact_premium_users]
+        active_rows = db_fetchall("SELECT telegram_id FROM users WHERE is_premium = 1")
+        for r_user in active_rows:
+            uid = r_user.get("telegram_id")
+            if uid and uid not in target_ids:
+                db_execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (uid,))
+                
+        for uid, d, h in exact_premium_users:
+            add_user(uid)
+            ts = now + d * 86400 + h * 3600 + 1800
+            db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (ts, uid))
+            
+        save_premium_backup()
+        return {"status": "success", "synced_users_count": len(exact_premium_users)}
+    except Exception as e:
+        return {"status": "error", "message": str(e)}
+
 # Raw key debug endpoint removed after validation
 
 @app.get("/show-traceback")
@@ -4464,23 +4501,39 @@ def main():
         conn.close()
         print("Successfully cleaned up expired manual users from database.")
         
-        # Custom Manual Premium Upgrades (only applied if not currently premium or expired)
-        def adjust_premium_once(telegram_id: int, days: int):
-            try:
-                user = get_user(telegram_id)
-                # Only set if they don't have premium, or premium is expired
-                if not user or not user.get("is_premium") or (user.get("premium_until") or 0) < now:
-                    add_user(telegram_id)
-                    db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (now + days * 86400, telegram_id))
-                    print(f"Successfully adjusted User ID {telegram_id} to {days} days Premium.")
-            except Exception as err:
-                print(f"Failed to adjust User ID {telegram_id}: {err}")
-
-        # List of manual premium upgrades to apply once (emptied completely so no users auto-upgrade on startup)
-        manual_upgrades = []
+        # Enforce exact 13 active premium users according to user's specification
+        exact_premium_users = [
+            (1888512232, 8, 4),
+            (1950621786, 8, 18),
+            (1613154412, 12, 1),
+            (654068533, 14, 17),
+            (693337492, 22, 14),
+            (1606029720, 25, 2),
+            (6484214303, 26, 1),
+            (7552264514, 27, 4),
+            (7566794522, 27, 15),
+            (1076261221, 52, 22),
+            (712626518, 57, 1),
+            (6056339884, 74, 1),
+            (1043240083, 362, 1)
+        ]
+        target_ids = [u[0] for u in exact_premium_users]
         
-        for uid, days in manual_upgrades:
-            adjust_premium_once(uid, days)
+        # Reset any other user that is not in the 13 active list
+        active_rows = db_fetchall("SELECT telegram_id FROM users WHERE is_premium = 1")
+        for r_user in active_rows:
+            uid = r_user.get("telegram_id")
+            if uid and uid not in target_ids:
+                db_execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (uid,))
+                
+        # Set exact remaining days and hours for the 13 users
+        for uid, d, h in exact_premium_users:
+            add_user(uid)
+            ts = now + d * 86400 + h * 3600 + 1800
+            db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (ts, uid))
+            
+        save_premium_backup()
+        print(f"Successfully enforced exact {len(exact_premium_users)} Premium users in database and backup!")
             
     except Exception as e:
         print("Failed manual premium upgrades:", e)
