@@ -1471,18 +1471,20 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     welcome_text = get_welcome_text(user_id)
     
     if not premium:
-        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
+        keyboard = [
+            [InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")],
+            [InlineKeyboardButton("🤖 Bot ទាញយកវីដេអូ", url="https://t.me/Downloadvideopro168_bot")]
+        ]
         reply_markup = InlineKeyboardMarkup(keyboard)
         await update.message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode="Markdown")
     else:
+        keyboard = [
+            [InlineKeyboardButton("🤖 Bot ទាញយកវីដេអូ", url="https://t.me/Downloadvideopro168_bot")]
+        ]
         # Only show reset button for Admin (for testing purposes)
         if user_id == 1043240083:
-            reset_keyboard = InlineKeyboardMarkup([
-                [InlineKeyboardButton(text="🔄 Reset Status ទៅជា Normal វិញ (Admin Only)", callback_data="reset_test_status")]
-            ])
-            await update.message.reply_text(welcome_text, reply_markup=reset_keyboard, parse_mode="Markdown")
-        else:
-            await update.message.reply_text(welcome_text, parse_mode="Markdown")
+            keyboard.append([InlineKeyboardButton(text="🔄 Reset Status ទៅជា Normal វិញ (Admin Only)", callback_data="reset_test_status")])
+        await update.message.reply_text(welcome_text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
 
 async def process_dubbing(user_id):
     """Main pipeline for processing video dubbing."""
@@ -2603,6 +2605,9 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
             keyboard = [
                 [
                     InlineKeyboardButton("✨ បង្កើត SRT ដោយស្វ័យប្រវត្ត (Auto-SRT)", callback_data="auto_generate_srt")
+                ],
+                [
+                    InlineKeyboardButton("🤖 Bot ទាញយកវីដេអូ", url="https://t.me/Downloadvideopro168_bot")
                 ]
             ]
             reply_markup = InlineKeyboardMarkup(keyboard)
@@ -2621,7 +2626,14 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
         print(f"Error in extract_and_send_original_audio: {e}")
         try:
             await status_msg.edit_text("✅ **ទទួលបានវីដេអូរួចរាល់!** សូមចុចប៊ូតុង Auto-SRT ខាងក្រោមដើម្បីបន្ត។")
-            keyboard = [[InlineKeyboardButton("✨ បង្កើត SRT ដោយស្វ័យប្រវត្ត (Auto-SRT)", callback_data="auto_generate_srt")]]
+            keyboard = [
+                [
+                    InlineKeyboardButton("✨ បង្កើត SRT ដោយស្វ័យប្រវត្ត (Auto-SRT)", callback_data="auto_generate_srt")
+                ],
+                [
+                    InlineKeyboardButton("🤖 Bot ទាញយកវីដេអូ", url="https://t.me/Downloadvideopro168_bot")
+                ]
+            ]
             await context.bot.send_message(chat_id=update.message.chat_id, text="ចុចទីនេះដើម្បីបកប្រែ SRT៖", reply_markup=InlineKeyboardMarkup(keyboard))
         except Exception:
             pass
@@ -2878,10 +2890,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 print(f"Error handling downloaded video for {user_id}: {vid_err}")
                 await update.message.reply_text(f"❌ មានបញ្ហាក្នុងការដំណើរការវីដេអូ៖ {vid_err}")
         else:
+            download_bot_markup = InlineKeyboardMarkup([
+                [InlineKeyboardButton("🤖 Bot ទាញយកវីដេអូ", url="https://t.me/Downloadvideopro168_bot")]
+            ])
             try:
-                await status_msg.edit_text(f"❌ ការទាញយកវីដេអូពី {service_name} បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")
+                await status_msg.edit_text(f"❌ ការទាញយកវីដេអូពី {service_name} បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ ឬប្រើប្រាស់ Bot ខាងក្រោមដើម្បីទាញយកជា File MP4 រួចផ្ញើមកទីនេះបាទ៖", reply_markup=download_bot_markup)
             except Exception:
-                await update.message.reply_text(f"❌ ការទាញយកវីដេអូពី {service_name} បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ។")
+                await update.message.reply_text(f"❌ ការទាញយកវីដេអូពី {service_name} បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ ឬប្រើប្រាស់ Bot ខាងក្រោមដើម្បីទាញយកជា File MP4 រួចផ្ញើមកទីនេះបាទ៖", reply_markup=download_bot_markup)
             return
 
     # Direct API Key paste auto-save (supports direct paste or key embedded anywhere in text)
@@ -3772,6 +3787,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                         title=audio_title,
                         performer="Subtitle Movie Bot",
                         caption=caption_text,
+                        reply_markup=InlineKeyboardMarkup([
+                            [InlineKeyboardButton("🤖 Bot ទាញយកវីដេអូ", url="https://t.me/Downloadvideopro168_bot")]
+                        ]),
                         write_timeout=300,
                         read_timeout=300,
                         connect_timeout=60
