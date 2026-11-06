@@ -1140,7 +1140,7 @@ def save_premium_backup():
         for r in rows:
             uid = r.get("telegram_id")
             until = r.get("premium_until") or 0
-            if uid and until > now:
+            if uid and (until > now or until == 0):
                 active.append({"telegram_id": int(uid), "premium_until": int(until)})
         with open("premium_users.json", "w", encoding="utf-8") as f:
             json.dump(active, f, indent=2)
@@ -4402,20 +4402,17 @@ def sync_exact_premium_endpoint():
             (6056339884, 74, 1),
             (1043240083, 362, 1)
         ]
-        target_ids = [u[0] for u in exact_premium_users]
-        active_rows = db_fetchall("SELECT telegram_id FROM users WHERE is_premium = 1")
-        for r_user in active_rows:
-            uid = r_user.get("telegram_id")
-            if uid and uid not in target_ids:
-                db_execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (uid,))
-                
+        # Protect all users: only initialize baseline users if expired, NEVER demote existing users!
         for uid, d, h in exact_premium_users:
             add_user(uid)
-            ts = now + d * 86400 + h * 3600 + 1800
-            db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (ts, uid))
+            user = get_user(uid)
+            prem_until = (user.get("premium_until") or 0) if user else 0
+            if prem_until <= now:
+                ts = now + d * 86400 + h * 3600
+                db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (ts, uid))
             
         save_premium_backup()
-        return {"status": "success", "synced_users_count": len(exact_premium_users)}
+        return {"status": "success", "message": "Baseline premium users verified. Active users preserved."}
     except Exception as e:
         return {"status": "error", "message": str(e)}
 
@@ -4876,21 +4873,16 @@ def main():
     init_db()
     print("Database initialized successfully.")
     
-    # Custom Manual Premium Upgrades
+    # Verified Premium Retention and Expiration Handling
     try:
         import time
         now = int(time.time())
-        # One-off database cleanup for manual users who have expired (run once on startup)
-        expired_manual_ids = []
-        conn = sqlite3.connect(DB_FILE)
-        cursor = conn.cursor()
-        for uid in expired_manual_ids:
-            cursor.execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (uid,))
-        conn.commit()
-        conn.close()
-        print("Successfully cleaned up expired manual users from database.")
         
-        # Enforce exact 13 active premium users according to user's specification
+        # 1. Natural expiration only: De-activate users whose subscription time has naturally lapsed
+        # NEVER wipe or reset active paying users!
+        db_execute("UPDATE users SET is_premium = 0 WHERE is_premium = 1 AND premium_until > 0 AND premium_until <= ?", (now,))
+        
+        # 2. Baseline registered premium users: Seed only if user is not currently active
         exact_premium_users = [
             (1888512232, 8, 4),
             (1950621786, 8, 18),
@@ -4906,26 +4898,22 @@ def main():
             (6056339884, 74, 1),
             (1043240083, 362, 1)
         ]
-        target_ids = [u[0] for u in exact_premium_users]
         
-        # Reset any other user that is not in the 13 active list
-        active_rows = db_fetchall("SELECT telegram_id FROM users WHERE is_premium = 1")
-        for r_user in active_rows:
-            uid = r_user.get("telegram_id")
-            if uid and uid not in target_ids:
-                db_execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (uid,))
-                
-        # Set exact remaining days and hours for the 13 users
         for uid, d, h in exact_premium_users:
             add_user(uid)
-            ts = now + d * 86400 + h * 3600 + 1800
-            db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (ts, uid))
-            
+            user = get_user(uid)
+            prem_until = (user.get("premium_until") or 0) if user else 0
+            # Only seed baseline expiry if user does not already have an active subscription
+            if prem_until <= now:
+                baseline_ts = now + d * 86400 + h * 3600
+                db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (baseline_ts, uid))
+                
+        # 3. Synchronize backup snapshot to preserve all active and newly paying users permanently
         save_premium_backup()
-        print(f"Successfully enforced exact {len(exact_premium_users)} Premium users in database and backup!")
+        print("Startup verification of active Premium users completed. All active and paying users are fully preserved!")
             
     except Exception as e:
-        print("Failed manual premium upgrades:", e)
+        print("Startup premium check warning:", e)
     
     # Clean up stale temp files on startup to free disk space
     if os.path.exists(DOWNLOAD_DIR):
