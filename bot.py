@@ -388,10 +388,10 @@ async def generate_voice_file(text, voice, output_path, rate="+0%"):
 async def sync_clip_to_duration(wav_path: str, target_dur_ms: int):
     """
     Fine-tunes the audio clip duration using FFmpeg atempo filter
-    to match the character's mouth movement duration with millisecond precision.
+    to match the character's mouth movement duration and strictly prevent voice overlap.
     Preserves pitch and natural timbre.
     """
-    if not os.path.exists(wav_path) or target_dur_ms < 350:
+    if not os.path.exists(wav_path) or target_dur_ms < 300:
         return
     try:
         with wave.open(wav_path, 'rb') as wf:
@@ -402,11 +402,11 @@ async def sync_clip_to_duration(wav_path: str, target_dur_ms: int):
             actual_dur_ms = (n_frames / framerate) * 1000.0
             
         tempo = actual_dur_ms / float(target_dur_ms)
-        # Safe tempo limit: 0.80x (slight stretch) to 1.35x (speedup)
-        clamped_tempo = min(1.35, max(0.80, tempo))
+        # Safe tempo limit: 0.80x (slight stretch) to 1.50x (speedup to strictly avoid overlap)
+        clamped_tempo = min(1.50, max(0.80, tempo))
         
-        # Only adjust if difference is at least 4% (e.g. >40ms)
-        if abs(clamped_tempo - 1.0) >= 0.04:
+        # Only adjust if difference is at least 3% (e.g. >30ms)
+        if abs(clamped_tempo - 1.0) >= 0.03:
             temp_sync_path = wav_path.replace(".wav", "_synced.wav")
             cmd = [
                 "ffmpeg", "-y", "-threads", "0",
@@ -523,7 +523,10 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
     # Fast buffer
     dubbed_timeline = np.zeros(total_samples, dtype=np.int16)
     
-    # Fast overlay of all synthesized clips
+    last_end_sample = 0
+    min_gap_samples = int(0.04 * sample_rate)  # 40ms breathing gap to guarantee ZERO voice overlap
+    
+    # Fast overlay of all synthesized clips with ZERO voice overlap
     for idx, sub in enumerate(subtitles):
         audio_path = sub.get('audio_path')
         if audio_path and os.path.exists(audio_path) and os.path.getsize(audio_path) > 44:
@@ -535,21 +538,24 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
                         continue
                     clip_data = np.frombuffer(raw_bytes, dtype=np.int16)
                     
-                start_pos_ms = max(0, sub['start_ms'])
-                start_sample = int((start_pos_ms / 1000.0) * sample_rate)
+                desired_start_ms = max(0, sub['start_ms'])
+                desired_start_sample = int((desired_start_ms / 1000.0) * sample_rate)
                 
-                # Ensure dubbed timeline is large enough to contain the full clip (never truncate speech!)
-                required_samples = start_sample + len(clip_data)
+                # Anti-Collision: If previous speaker hasn't finished, start 40ms right after previous speaker!
+                actual_start_sample = max(desired_start_sample, last_end_sample + min_gap_samples)
+                
+                required_samples = actual_start_sample + len(clip_data)
                 if required_samples > len(dubbed_timeline):
                     pad_size = required_samples - len(dubbed_timeline)
                     dubbed_timeline = np.pad(dubbed_timeline, (0, pad_size), mode='constant')
                     total_samples = len(dubbed_timeline)
                     
-                # In-place add and clip to prevent 16-bit integer overflow (full audio plays completely!)
-                dubbed_timeline[start_sample:required_samples] = np.clip(
-                    dubbed_timeline[start_sample:required_samples].astype(np.int32) + clip_data.astype(np.int32),
-                    -32768, 32767
-                ).astype(np.int16)
+                # Cleanly place clip on timeline with ZERO overlap
+                dubbed_timeline[actual_start_sample:required_samples] = clip_data
+                last_end_sample = required_samples
+                
+                sub['actual_start_sample'] = actual_start_sample
+                sub['actual_end_sample'] = required_samples
             except Exception as e:
                 print(f"Error mixing clip at {sub.get('start_ms')} ms: {e}")
 
@@ -586,18 +592,10 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
                 else:
                     bg_audio = bg_audio[:total_samples]
                     
-                # Duck original background audio completely during subtitle speech
+                # Duck original background audio completely during subtitle speech with safe margins
                 for sub in subtitles:
-                    audio_len_ms = 0
-                    if sub.get('audio_path') and os.path.exists(sub['audio_path']):
-                        try:
-                            with wave.open(sub['audio_path'], 'rb') as cwf:
-                                audio_len_ms = int((cwf.getnframes() / cwf.getframerate()) * 1000)
-                        except Exception:
-                            pass
-                    actual_dur_ms = max(sub.get('end_ms', sub['start_ms'] + 1000) - sub['start_ms'], audio_len_ms)
-                    s_sample = max(0, min(int((sub['start_ms'] / 1000.0) * sample_rate), total_samples))
-                    e_sample = max(0, min(int(((sub['start_ms'] + actual_dur_ms) / 1000.0) * sample_rate), total_samples))
+                    s_sample = max(0, sub.get('actual_start_sample', int((sub['start_ms'] / 1000.0) * sample_rate)) - int(0.05 * sample_rate))
+                    e_sample = min(total_samples, sub.get('actual_end_sample', int((sub['end_ms'] / 1000.0) * sample_rate)) + int(0.08 * sample_rate))
                     if s_sample < e_sample:
                         bg_audio[s_sample:e_sample] = 0  # Complete mute of original voice during speech
                         
