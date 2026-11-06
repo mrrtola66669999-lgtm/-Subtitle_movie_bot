@@ -385,6 +385,41 @@ async def generate_voice_file(text, voice, output_path, rate="+0%"):
 
     return False
 
+async def sync_clip_to_duration(wav_path: str, target_dur_ms: int):
+    """
+    Fine-tunes the audio clip duration using FFmpeg atempo filter
+    to match the character's mouth movement duration with millisecond precision.
+    Preserves pitch and natural timbre.
+    """
+    if not os.path.exists(wav_path) or target_dur_ms < 350:
+        return
+    try:
+        with wave.open(wav_path, 'rb') as wf:
+            n_frames = wf.getnframes()
+            framerate = wf.getframerate()
+            if n_frames == 0 or framerate == 0:
+                return
+            actual_dur_ms = (n_frames / framerate) * 1000.0
+            
+        tempo = actual_dur_ms / float(target_dur_ms)
+        # Safe tempo limit: 0.80x (slight stretch) to 1.35x (speedup)
+        clamped_tempo = min(1.35, max(0.80, tempo))
+        
+        # Only adjust if difference is at least 4% (e.g. >40ms)
+        if abs(clamped_tempo - 1.0) >= 0.04:
+            temp_sync_path = wav_path.replace(".wav", "_synced.wav")
+            cmd = [
+                "ffmpeg", "-y", "-threads", "0",
+                "-i", wav_path,
+                "-filter:a", f"atempo={clamped_tempo:.3f}",
+                temp_sync_path
+            ]
+            res = await asyncio.to_thread(subprocess.run, cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if res.returncode == 0 and os.path.exists(temp_sync_path) and os.path.getsize(temp_sync_path) > 44:
+                os.replace(temp_sync_path, wav_path)
+    except Exception as e:
+        print(f"Lip-sync duration adjustment error for {wav_path}: {e}")
+
 def get_video_duration(video_path):
     """Gets duration of video in seconds using ffprobe."""
     cmd = [
@@ -1541,7 +1576,7 @@ async def process_dubbing(user_id):
         successful_clips = 0
         total_clips = 0
         
-        async def generate_voice_worker(clean_text, voice, clip_path, rate):
+        async def generate_voice_worker(clean_text, voice, clip_path, rate, target_dur_ms):
             nonlocal successful_clips, total_clips
             async with sem:
                 await asyncio.sleep(0.02)
@@ -1549,25 +1584,26 @@ async def process_dubbing(user_id):
                 total_clips += 1
                 if res:
                     successful_clips += 1
+                    # Fine-tune duration using atempo to match the character's mouth movement!
+                    await sync_clip_to_duration(clip_path, target_dur_ms)
                 return res
                 
         tasks = []
         for i, sub in enumerate(subtitles):
             voice, clean_text = detect_voice_and_clean_text(sub['text'], default_voice=default_voice)
             if clean_text.strip():
-                # Calculate dynamic speech rate based on actual edge-tts speed measurements
                 char_count = len(clean_text)
-                strict_dur_ms = max(500, sub['end_ms'] - sub['start_ms'])
+                mouth_dur_ms = max(400, sub['end_ms'] - sub['start_ms'])
                 if i < len(subtitles) - 1:
                     next_start = subtitles[i + 1]['start_ms']
-                    max_allowed_gap = next_start - sub['start_ms']
-                    if max_allowed_gap > 0:
-                        target_dur_ms = min(max_allowed_gap - 60, strict_dur_ms + 1000)
-                        target_dur_ms = max(300, target_dur_ms)
+                    gap_ms = next_start - sub['start_ms']
+                    if gap_ms > 0:
+                        target_dur_ms = min(mouth_dur_ms, gap_ms - 50)
+                        target_dur_ms = max(350, target_dur_ms)
                     else:
-                        target_dur_ms = strict_dur_ms
+                        target_dur_ms = mouth_dur_ms
                 else:
-                    target_dur_ms = strict_dur_ms + 2000
+                    target_dur_ms = mouth_dur_ms
                 
                 # Natural Edge-TTS Khmer rate is ~11.0 characters per second
                 estimated_natural_dur_ms = (char_count / 11.0) * 1000
@@ -1579,10 +1615,16 @@ async def process_dubbing(user_id):
                     speedup_pct = min(35, max(0, speedup_pct))  # Cap at +35% for clear, natural speech
                     if speedup_pct > 0:
                         rate = f"+{speedup_pct}%"
+                elif target_dur_ms > 0 and estimated_natural_dur_ms < target_dur_ms * 0.75:
+                    ratio = estimated_natural_dur_ms / target_dur_ms
+                    slowdown_pct = int((1.0 - ratio) * 100)
+                    slowdown_pct = min(15, max(0, slowdown_pct))
+                    if slowdown_pct > 0:
+                        rate = f"-{slowdown_pct}%"
                         
                 clip_path = os.path.join(user_clips_dir, f"clip_{i}.wav")
                 sub['audio_path'] = clip_path
-                tasks.append(generate_voice_worker(clean_text, voice, clip_path, rate))
+                tasks.append(generate_voice_worker(clean_text, voice, clip_path, rate, target_dur_ms))
             else:
                 sub['audio_path'] = None
             
@@ -1691,13 +1733,16 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
         # Limit concurrent TTS connection requests to 4 with slight staggering
         sem = asyncio.Semaphore(4)
         
-        async def generate_voice_with_progress(text, voice, path, rate="+0%"):
+        async def generate_voice_with_progress(text, voice, path, rate="+0%", target_dur_ms=0):
             nonlocal completed_tts, last_percent, successful_tts
             async with sem:
                 await asyncio.sleep(0.02)
                 success = await generate_voice_file(text, voice, path, rate=rate)
                 if success:
                     successful_tts += 1
+                    # Fine-tune audio duration using FFmpeg atempo to synchronize with character mouth movements!
+                    if target_dur_ms > 0:
+                        await sync_clip_to_duration(path, target_dur_ms)
                 else:
                     # If silence fallback was successfully written to path, allow it to continue
                     if not (os.path.exists(path) and os.path.getsize(path) > 0):
@@ -1719,21 +1764,20 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
                         pass
                         
         for idx, (i, sub) in enumerate(subtitles_to_generate):
-            # Calculate dynamic speech rate based on actual edge-tts speed measurements
             char_count = len(sub['clean_text'])
-            strict_dur_ms = max(500, sub['end_ms'] - sub['start_ms'])
+            mouth_dur_ms = max(400, sub['end_ms'] - sub['start_ms'])
             
-            # Determine maximum allowed duration so speech strictly fits before next speaker
+            # Determine maximum allowed duration so speech strictly fits character mouth movement
             if i < len(subtitles) - 1:
                 next_start = subtitles[i + 1]['start_ms']
-                max_allowed_gap = next_start - sub['start_ms']
-                if max_allowed_gap > 0:
-                    target_dur_ms = min(max_allowed_gap - 60, strict_dur_ms + 1000)
-                    target_dur_ms = max(300, target_dur_ms)
+                gap_ms = next_start - sub['start_ms']
+                if gap_ms > 0:
+                    target_dur_ms = min(mouth_dur_ms, gap_ms - 50)
+                    target_dur_ms = max(350, target_dur_ms)
                 else:
-                    target_dur_ms = strict_dur_ms
+                    target_dur_ms = mouth_dur_ms
             else:
-                target_dur_ms = strict_dur_ms + 2000
+                target_dur_ms = mouth_dur_ms
                 
             # Natural Edge-TTS Khmer rate is ~11.0 characters per second
             estimated_natural_dur_ms = (char_count / 11.0) * 1000
@@ -1745,10 +1789,16 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
                 speedup_pct = min(35, max(0, speedup_pct))  # Cap at +35% for clear, natural speech
                 if speedup_pct > 0:
                     rate = f"+{speedup_pct}%"
+            elif target_dur_ms > 0 and estimated_natural_dur_ms < target_dur_ms * 0.75:
+                ratio = estimated_natural_dur_ms / target_dur_ms
+                slowdown_pct = int((1.0 - ratio) * 100)
+                slowdown_pct = min(15, max(0, slowdown_pct))
+                if slowdown_pct > 0:
+                    rate = f"-{slowdown_pct}%"
                     
             clip_path = os.path.join(user_clips_dir, f"clip_{i}.wav")
             sub['audio_path'] = clip_path
-            tasks.append(generate_voice_with_progress(sub['clean_text'], sub['voice'], clip_path, rate))
+            tasks.append(generate_voice_with_progress(sub['clean_text'], sub['voice'], clip_path, rate=rate, target_dur_ms=target_dur_ms))
             
         if tasks:
             await asyncio.gather(*tasks)
@@ -1970,6 +2020,110 @@ def download_kuaishou_video(url, output_path):
         print(f"yt-dlp download failed: {safe_msg}")
         return False
 
+def clean_translated_dialogue(text: str) -> str:
+    """Cleans slash artifacts and ensures gender-consistent spoken text without awkward slash reading."""
+    if not text:
+        return ""
+    lines = text.splitlines()
+    cleaned_lines = []
+    for line in lines:
+        if "(ប្រុស)" in line:
+            line = re.sub(r'បាទ[/\\]ចាស|ចាស[/\\]បាទ', 'បាទ', line)
+            line = re.sub(r'ខ្ញុំ[/\\]នាង|នាង[/\\]ខ្ញុំ', 'ខ្ញុំ', line)
+            line = re.sub(r'លោក[/\\]អ្នក|អ្នក[/\\]លោក', 'លោក', line)
+            line = re.sub(r'គាត់[/\\]នាង|នាង[/\\]គាត់', 'គាត់', line)
+        elif "(ស្រី)" in line:
+            line = re.sub(r'បាទ[/\\]ចាស|ចាស[/\\]បាទ', 'ចាស', line)
+            line = re.sub(r'ខ្ញុំ[/\\]នាង|នាង[/\\]ខ្ញុំ', 'នាង', line)
+            line = re.sub(r'លោក[/\\]អ្នក|អ្នក[/\\]លោក', 'អ្នក', line)
+            line = re.sub(r'គាត់[/\\]នាង|នាង[/\\]គាត់', 'នាង', line)
+        else:
+            line = re.sub(r'បាទ[/\\]ចាស|ចាស[/\\]បាទ', 'បាទ', line)
+            line = re.sub(r'ខ្ញុំ[/\\]នាង|នាង[/\\]ខ្ញុំ', 'ខ្ញុំ', line)
+        cleaned_lines.append(line)
+    return "\n".join(cleaned_lines)
+
+def detect_speaker_genders_from_audio(mp3_path: str, srt_text: str) -> dict:
+    """
+    Analyzes the fundamental frequency (F0 pitch) of each speaker ID ([S0], [S1], etc.)
+    from the original audio file to accurately classify character gender:
+    - Pitch < 165Hz -> (ប្រុស) [Male - PharithNeural]
+    - Pitch >= 165Hz -> (ស្រី) [Female - SreymomNeural]
+    Returns a dict mapping: {'0': '(ប្រុស)', '1': '(ស្រី)', ...}
+    """
+    import numpy as np
+    from pydub import AudioSegment
+    
+    gender_map = {}
+    if not os.path.exists(mp3_path) or not srt_text:
+        return gender_map
+    try:
+        speaker_ids = sorted(list(set(re.findall(r'\[\s*S(\d+)\s*\]', srt_text, re.IGNORECASE))))
+        if not speaker_ids:
+            return gender_map
+            
+        cues_by_speaker = {sid: [] for sid in speaker_ids}
+        blocks = re.split(r'\n\s*\n', srt_text.strip())
+        for block in blocks:
+            lines = [l.strip() for l in block.splitlines() if l.strip()]
+            if len(lines) < 2:
+                continue
+            time_match = re.search(r'(\d+):(\d+):(\d+)[,\.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,\.](\d+)', lines[1] if len(lines) > 1 and '-->' in lines[1] else lines[0])
+            if not time_match:
+                continue
+            h1, m1, s1, ms1, h2, m2, s2, ms2 = map(int, time_match.groups())
+            start_ms = (h1 * 3600 + m1 * 60 + s1) * 1000 + ms1
+            end_ms = (h2 * 3600 + m2 * 60 + s2) * 1000 + ms2
+            text_part = ' '.join(lines[2:] if '-->' in lines[1] else lines[1:])
+            sid_match = re.search(r'\[\s*S(\d+)\s*\]', text_part, re.IGNORECASE)
+            if sid_match:
+                sid = sid_match.group(1)
+                cues_by_speaker[sid].append((start_ms, end_ms))
+                
+        seg = AudioSegment.from_file(mp3_path).set_channels(1).set_frame_rate(16000)
+        sr = 16000
+        min_lag = int(sr / 320)
+        max_lag = int(sr / 75)
+        frame_size = int(0.05 * sr)
+        
+        for sid, intervals in cues_by_speaker.items():
+            pitches = []
+            for start_ms, end_ms in intervals[:8]:
+                if end_ms - start_ms < 300:
+                    continue
+                clip_seg = seg[start_ms:end_ms]
+                raw_samples = np.array(clip_seg.get_array_of_samples(), dtype=np.float32)
+                if len(raw_samples) < frame_size * 2:
+                    continue
+                for i in range(0, len(raw_samples) - frame_size, frame_size // 2):
+                    frame = raw_samples[i:i + frame_size]
+                    frame -= np.mean(frame)
+                    energy = np.sum(frame ** 2)
+                    if energy < 1e5:
+                        continue
+                    corr = np.correlate(frame, frame, mode='full')
+                    corr = corr[len(frame) - 1:]
+                    if corr[0] <= 0:
+                        continue
+                    peak_idx = min_lag + np.argmax(corr[min_lag:max_lag])
+                    if corr[peak_idx] > 0.35 * corr[0]:
+                        f0 = sr / peak_idx
+                        pitches.append(f0)
+            if pitches:
+                median_f0 = float(np.median(pitches))
+                is_female = (median_f0 >= 165.0)
+                gender_tag = '(ស្រី)' if is_female else '(ប្រុស)'
+                gender_map[sid] = gender_tag
+                print(f"[Acoustic Diarization] Speaker S{sid}: F0={median_f0:.1f}Hz -> {gender_tag}")
+            else:
+                idx = int(sid) if sid.isdigit() else 0
+                gender_tag = '(ប្រុស)' if (idx % 2 == 0) else '(ស្រី)'
+                gender_map[sid] = gender_tag
+                print(f"[Acoustic Diarization] Speaker S{sid}: Indeterminate pitch -> fallback {gender_tag}")
+    except Exception as e:
+        print(f"Error detecting speaker genders from audio: {e}")
+    return gender_map
+
 async def transcribe_with_nisay(mp3_path: str, api_key: str = None) -> str:
     """
     Transcribes audio into verbatim SRT with millisecond timestamps and neutral speaker IDs ([S0], [S1]...)
@@ -2072,6 +2226,7 @@ async def translate_with_nisay(srt_text: str, api_key: str = None) -> str:
                 translated_parts.append(chunk)
                 
     final_srt = "\n\n".join(translated_parts).strip()
+    final_srt = clean_translated_dialogue(final_srt)
     print(f"[Nisay Translate] Full translation complete! Total length: {len(final_srt)} chars.")
     return final_srt
 
@@ -2399,11 +2554,19 @@ async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list
                 print(f"Attempting Nisay Transcribe + Translate using API key ending in ...{key_end}, is_admin={is_admin}")
                 raw_srt = await transcribe_with_nisay(mp3_path, clean_k)
                 if raw_srt and len(raw_srt.strip()) > 0:
-                    khmer_srt = await translate_with_nisay(raw_srt, clean_k)
+                    # 1. Analyze acoustic pitch from original audio to identify character genders (ប្រុស/ស្រី)
+                    gender_map = await asyncio.to_thread(detect_speaker_genders_from_audio, mp3_path, raw_srt)
+                    tagged_srt = raw_srt
+                    for sid, tag in gender_map.items():
+                        tagged_srt = re.sub(rf'\[\s*S{sid}\s*\]', f'{tag}', tagged_srt, flags=re.IGNORECASE)
+                        tagged_srt = re.sub(rf'\bS{sid}[:៖\-]', f'{tag}:', tagged_srt, flags=re.IGNORECASE)
+                        
+                    # 2. Translate with Nisay gemini-3.8-flash-high with trusted gender tags
+                    khmer_srt = await translate_with_nisay(tagged_srt, clean_k)
                     if khmer_srt and len(khmer_srt.strip()) > 0:
                         print(f"Nisay Transcribe + Translate pipeline successful using key ending in ...{key_end}")
                         return khmer_srt, api_key, is_admin
-                    return raw_srt, api_key, is_admin
+                    return tagged_srt, api_key, is_admin
             
             # 2. Secondary Engine: Google Gemini REST
             print(f"Attempting transcription using API key ending in ...{key_end}, is_admin={is_admin}")
