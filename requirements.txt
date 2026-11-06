@@ -11,3 +11,5 @@ qrcode[pil]
 pillow
 numpy
 psycopg2-binary
+aiohttp
+requests

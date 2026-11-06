@@ -8,3 +8,8 @@ temp/
 *.mp3
 *.mp4
 *.srt
+*.db
+found_users.json
+nisay_*.txt
+nisay_*.json
+scratch/

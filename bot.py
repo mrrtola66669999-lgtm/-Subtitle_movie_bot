@@ -72,7 +72,9 @@ from pydub import AudioSegment
 # Load environment variables
 load_dotenv()
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or "8826256703:AAED8Z-iIMW9UJxc7YpSMOta8gKXtiMchHQ"
-DEFAULT_SYSTEM_API_KEY = os.getenv("DEFAULT_SYSTEM_API_KEY") or "cc_EoCiGSq3gdSlLuBEhZlpxeARBQyqGXkxpffPNNRElLmpPHaA"
+NISAY_API_KEY = os.getenv("NISAY_API_KEY") or "nisay-int-shop-0d71b16d46264a65bd38b8c298cc09c7"
+DEFAULT_SYSTEM_API_KEY = os.getenv("DEFAULT_SYSTEM_API_KEY") or NISAY_API_KEY
+NISAY_BASE_URL = "https://api.nisay.store/v1"
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or "AQ.Ab8RN6Lcl-La34BgWMa7TLioRxTECP5E5WKSgZslgqZsWmctXw"
 BACKUP_GEMINI_API_KEY = os.getenv("BACKUP_GEMINI_API_KEY") or "AQ.Ab8RN6KdncHqv85Imwsi9TwWbXNHeUWvU4xCo8rWp1z9VoY_kg"
 GEMINI_API_KEYS_POOL = [
@@ -162,10 +164,25 @@ def detect_voice_and_clean_text(text, default_voice="female"):
             is_female = True
             text = re.sub(pattern, "", text, flags=re.IGNORECASE)
             
+    # Check for speaker IDs from Nisay diarization: [S0], [S1], S0:, S1:, etc.
+    speaker_match = re.search(r'[\[\(]?\s*S(\d+)\s*[\]\)]?[:៖\-]?\s*', text, re.IGNORECASE)
+    speaker_id = None
+    if speaker_match:
+        try:
+            speaker_id = int(speaker_match.group(1))
+        except Exception:
+            pass
+        text = re.sub(r'[\[\(]?\s*S\d+\s*[\]\)]?[:៖\-]?\s*', '', text, flags=re.IGNORECASE)
+        
     if is_male:
         voice = "km-KH-PharithNeural"
     elif is_female:
         voice = "km-KH-SreymomNeural"
+    elif speaker_id is not None:
+        if default_voice == "male":
+            voice = "km-KH-PharithNeural" if (speaker_id % 2 == 0) else "km-KH-SreymomNeural"
+        else:
+            voice = "km-KH-SreymomNeural" if (speaker_id % 2 == 0) else "km-KH-PharithNeural"
         
     text = re.sub(r'\s+', ' ', text).strip()
     return voice, text
@@ -312,12 +329,11 @@ async def generate_voice_file(text, voice, output_path, rate="+0%"):
     # Save to a temporary mp3 file first
     temp_mp3 = output_path.replace(".wav", ".mp3")
 
-    max_attempts = 3
+    max_attempts = 4
     for attempt in range(1, max_attempts + 1):
         try:
             communicate = edge_tts.Communicate(text, voice, rate=rate)
-            # Add strict timeout of 12 seconds per voice request so WebSocket hangs never freeze the pipeline!
-            await asyncio.wait_for(communicate.save(temp_mp3), timeout=12.0)
+            await asyncio.wait_for(communicate.save(temp_mp3), timeout=18.0)
             
             # Verify temporary MP3 file exists and has non-zero size
             if os.path.exists(temp_mp3) and os.path.getsize(temp_mp3) > 0:
@@ -331,21 +347,22 @@ async def generate_voice_file(text, voice, output_path, rate="+0%"):
                     "-ar", "24000",
                     output_path
                 ]
-                subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                 
                 # Cleanup temporary MP3
                 if os.path.exists(temp_mp3):
-                    os.remove(temp_mp3)
+                    try: os.remove(temp_mp3)
+                    except Exception: pass
                     
                 if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
                     return True
         except Exception as e:
-            print(f"Attempt {attempt}/{max_attempts} failed to generate voice for '{text}': {e}")
+            print(f"Attempt {attempt}/{max_attempts} failed to generate voice for '{text[:40]}...': {e}")
             if os.path.exists(temp_mp3):
                 try: os.remove(temp_mp3)
                 except Exception: pass
             if attempt < max_attempts:
-                await asyncio.sleep(0.5)  # Wait before retrying
+                await asyncio.sleep(0.8 * attempt)
                 
     # If all attempts failed, generate a short silent audio file to prevent crashing the entire dubbing session
     try:
@@ -485,43 +502,23 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
                     
                 start_pos_ms = max(0, sub['start_ms'])
                 start_sample = int((start_pos_ms / 1000.0) * sample_rate)
-                if start_sample >= total_samples:
-                    continue
                 
-                # Determine max allowed duration (STRICTLY prevent overlapping next speaker!)
-                if idx < len(subtitles) - 1:
-                    next_start = subtitles[idx + 1]['start_ms']
-                    available_gap_ms = next_start - start_pos_ms
-                    if available_gap_ms > 0:
-                        # Allow speech to fill up to next_start with a tiny 40ms breathing gap to prevent voice overlap!
-                        max_duration_ms = max(250, available_gap_ms - 40)
-                    else:
-                        sub_duration_ms = max(250, sub.get('end_ms', start_pos_ms + 1000) - start_pos_ms)
-                        max_duration_ms = sub_duration_ms
-                else:
-                    max_duration_ms = max(250, duration_ms - start_pos_ms)
-                
-                max_clip_samples = int((max_duration_ms / 1000.0) * sample_rate)
-                
-                # Clamp clip so it NEVER overlaps the next speaker, applying gentle fade-out
-                if max_clip_samples > 0 and len(clip_data) > max_clip_samples:
-                    fade_len = min(int(0.04 * sample_rate), max_clip_samples)
-                    clip_data = clip_data[:max_clip_samples].copy()
-                    if fade_len > 0:
-                        fade_curve = np.linspace(1.0, 0.0, fade_len)
-                        clip_data[-fade_len:] = (clip_data[-fade_len:].astype(np.float32) * fade_curve).astype(np.int16)
+                # Ensure dubbed timeline is large enough to contain the full clip (never truncate speech!)
+                required_samples = start_sample + len(clip_data)
+                if required_samples > len(dubbed_timeline):
+                    pad_size = required_samples - len(dubbed_timeline)
+                    dubbed_timeline = np.pad(dubbed_timeline, (0, pad_size), mode='constant')
+                    total_samples = len(dubbed_timeline)
                     
-                end_sample = min(total_samples, start_sample + len(clip_data))
-                actual_len = end_sample - start_sample
-                if actual_len > 0:
-                    # In-place add and clip to prevent 16-bit integer overflow
-                    dubbed_timeline[start_sample:end_sample] = np.clip(
-                        dubbed_timeline[start_sample:end_sample].astype(np.int32) + clip_data[:actual_len].astype(np.int32),
-                        -32768, 32767
-                    ).astype(np.int16)
+                # In-place add and clip to prevent 16-bit integer overflow (full audio plays completely!)
+                dubbed_timeline[start_sample:required_samples] = np.clip(
+                    dubbed_timeline[start_sample:required_samples].astype(np.int32) + clip_data.astype(np.int32),
+                    -32768, 32767
+                ).astype(np.int16)
             except Exception as e:
                 print(f"Error mixing clip at {sub.get('start_ms')} ms: {e}")
 
+    total_samples = len(dubbed_timeline)
     original_audio_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_orig_24k.wav")
     
     if not keep_bgm:
@@ -554,12 +551,20 @@ def mix_audio_timeline(subtitles, video_path, video_duration, output_audio_path,
                 else:
                     bg_audio = bg_audio[:total_samples]
                     
-                # Duck original background audio completely during subtitle timestamps
+                # Duck original background audio completely during subtitle speech
                 for sub in subtitles:
+                    audio_len_ms = 0
+                    if sub.get('audio_path') and os.path.exists(sub['audio_path']):
+                        try:
+                            with wave.open(sub['audio_path'], 'rb') as cwf:
+                                audio_len_ms = int((cwf.getnframes() / cwf.getframerate()) * 1000)
+                        except Exception:
+                            pass
+                    actual_dur_ms = max(sub.get('end_ms', sub['start_ms'] + 1000) - sub['start_ms'], audio_len_ms)
                     s_sample = max(0, min(int((sub['start_ms'] / 1000.0) * sample_rate), total_samples))
-                    e_sample = max(0, min(int((sub['end_ms'] / 1000.0) * sample_rate), total_samples))
+                    e_sample = max(0, min(int(((sub['start_ms'] + actual_dur_ms) / 1000.0) * sample_rate), total_samples))
                     if s_sample < e_sample:
-                        bg_audio[s_sample:e_sample] = 0  # Complete mute of original voice
+                        bg_audio[s_sample:e_sample] = 0  # Complete mute of original voice during speech
                         
                 final_timeline = np.clip(
                     bg_audio.astype(np.int32) + dubbed_timeline.astype(np.int32),
@@ -1571,7 +1576,7 @@ async def process_dubbing(user_id):
                 if target_dur_ms > 0 and estimated_natural_dur_ms > target_dur_ms:
                     ratio = estimated_natural_dur_ms / target_dur_ms
                     speedup_pct = int((ratio - 1.0) * 100)
-                    speedup_pct = min(85, max(0, speedup_pct))  # Cap at +85% to fit speech without overlap
+                    speedup_pct = min(35, max(0, speedup_pct))  # Cap at +35% for clear, natural speech
                     if speedup_pct > 0:
                         rate = f"+{speedup_pct}%"
                         
@@ -1737,7 +1742,7 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
             if target_dur_ms > 0 and estimated_natural_dur_ms > target_dur_ms:
                 ratio = estimated_natural_dur_ms / target_dur_ms
                 speedup_pct = int((ratio - 1.0) * 100)
-                speedup_pct = min(85, max(0, speedup_pct))  # Cap at +85% to fit speech without overlap
+                speedup_pct = min(35, max(0, speedup_pct))  # Cap at +35% for clear, natural speech
                 if speedup_pct > 0:
                     rate = f"+{speedup_pct}%"
                     
@@ -1964,6 +1969,111 @@ def download_kuaishou_video(url, output_path):
         safe_msg = str(e).encode('ascii', errors='replace').decode('ascii')
         print(f"yt-dlp download failed: {safe_msg}")
         return False
+
+async def transcribe_with_nisay(mp3_path: str, api_key: str = None) -> str:
+    """
+    Transcribes audio into verbatim SRT with millisecond timestamps and neutral speaker IDs ([S0], [S1]...)
+    using Nisay AI Gateway /audio/transcriptions (model: nisay-transcribe).
+    """
+    import aiohttp
+    
+    key = (api_key or NISAY_API_KEY).strip()
+    url = f"{NISAY_BASE_URL}/audio/transcriptions"
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+    }
+    
+    file_size = os.path.getsize(mp3_path)
+    print(f"[Nisay Transcribe] Uploading {mp3_path} ({file_size} bytes) with model nisay-transcribe...")
+    
+    with open(mp3_path, "rb") as f:
+        file_bytes = f.read()
+        
+    data = aiohttp.FormData()
+    data.add_field("file", file_bytes, filename=os.path.basename(mp3_path), content_type="audio/mpeg")
+    data.add_field("model", "nisay-transcribe")
+    data.add_field("language", "auto")
+    data.add_field("response_format", "srt")
+    data.add_field("prompt", "Transcribe verbatim with millisecond timestamps and neutral speaker IDs.")
+    
+    timeout = aiohttp.ClientTimeout(total=360)
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        async with session.post(url, headers=headers, data=data) as resp:
+            resp_text = await resp.text()
+            if resp.status == 403:
+                raise Exception("403 Forbidden from Nisay AI Gateway. Please check API Key at https://api.nisay.store")
+            if resp.status != 200:
+                raise Exception(f"Nisay Transcribe failed ({resp.status}): {resp_text[:200]}")
+            srt_output = resp_text.strip()
+            print(f"[Nisay Transcribe] Completed successfully! Received {len(srt_output)} chars.")
+            return srt_output
+
+async def translate_with_nisay(srt_text: str, api_key: str = None) -> str:
+    """
+    Translates SubRip SRT text into natural, fluent Khmer using Nisay AI Gateway /translate.
+    Model: gemini-3.8-flash-high, category: chinese_general.
+    Batches large files (25 blocks per batch) to ensure complete translation of long movies/dramas.
+    """
+    import aiohttp
+    import json
+    
+    if not srt_text or not srt_text.strip():
+        return ""
+        
+    key = (api_key or NISAY_API_KEY).strip()
+    url = f"{NISAY_BASE_URL}/translate"
+    headers = {
+        "Authorization": f"Bearer {key}",
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+    }
+    
+    blocks = re.split(r'\n\s*\n', srt_text.strip())
+    valid_blocks = [b.strip() for b in blocks if b.strip()]
+    if not valid_blocks:
+        return ""
+        
+    chunk_size = 25
+    chunks = []
+    for i in range(0, len(valid_blocks), chunk_size):
+        chunks.append("\n\n".join(valid_blocks[i:i+chunk_size]))
+        
+    print(f"[Nisay Translate] Translating {len(valid_blocks)} subtitle blocks in {len(chunks)} batch(es)...")
+    
+    timeout = aiohttp.ClientTimeout(total=180)
+    translated_parts = []
+    
+    async with aiohttp.ClientSession(timeout=timeout) as session:
+        for idx, chunk in enumerate(chunks):
+            payload = {
+                "model": "gemini-3.8-flash-high",
+                "category": "chinese_general",
+                "target_lang": "km",
+                "text": chunk
+            }
+            try:
+                print(f"[Nisay Translate] Sending batch {idx+1}/{len(chunks)}...")
+                async with session.post(url, headers=headers, json=payload) as resp:
+                    resp_data = await resp.json(content_type=None)
+                    if resp.status == 200 and isinstance(resp_data, dict):
+                        trans = resp_data.get("translated_text") or resp_data.get("text")
+                        if not trans and "translations" in resp_data and resp_data["translations"]:
+                            trans = resp_data["translations"][0].get("text")
+                        if trans and trans.strip():
+                            translated_parts.append(trans.strip())
+                        else:
+                            translated_parts.append(chunk)
+                    else:
+                        print(f"[Nisay Translate] Batch {idx+1} returned status {resp.status}")
+                        translated_parts.append(chunk)
+            except Exception as ce:
+                print(f"[Nisay Translate] Batch {idx+1} error: {ce}")
+                translated_parts.append(chunk)
+                
+    final_srt = "\n\n".join(translated_parts).strip()
+    print(f"[Nisay Translate] Full translation complete! Total length: {len(final_srt)} chars.")
+    return final_srt
 
 async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = False) -> str:
     """Uploads the MP3 to Google Gemini API using direct REST API to bypass Discovery Service incompatibilities."""
@@ -2282,6 +2392,20 @@ async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list
     for api_key, is_admin in keys_to_try:
         try:
             key_end = api_key[-6:] if len(api_key) > 6 else ""
+            clean_k = api_key.strip()
+            
+            # 1. Primary Engine: Nisay AI Gateway (nisay-transcribe + gemini-3.8-flash-high translate)
+            if clean_k.startswith("nisay-") or clean_k == NISAY_API_KEY:
+                print(f"Attempting Nisay Transcribe + Translate using API key ending in ...{key_end}, is_admin={is_admin}")
+                raw_srt = await transcribe_with_nisay(mp3_path, clean_k)
+                if raw_srt and len(raw_srt.strip()) > 0:
+                    khmer_srt = await translate_with_nisay(raw_srt, clean_k)
+                    if khmer_srt and len(khmer_srt.strip()) > 0:
+                        print(f"Nisay Transcribe + Translate pipeline successful using key ending in ...{key_end}")
+                        return khmer_srt, api_key, is_admin
+                    return raw_srt, api_key, is_admin
+            
+            # 2. Secondary Engine: Google Gemini REST
             print(f"Attempting transcription using API key ending in ...{key_end}, is_admin={is_admin}")
             srt_text = await transcribe_audio_to_srt(mp3_path, api_key, is_admin)
             if srt_text and len(srt_text.strip()) > 0:
@@ -2463,9 +2587,19 @@ async def _translate_single_srt_chunk(srt_text: str, api_key: str, is_admin: boo
     return translated_text.strip()
 
 async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = False) -> str:
-    """Translates SRT content into natural Khmer using gemini models with auto-chunking for complete translation."""
+    """Translates SRT content into natural Khmer using Nisay AI Gateway (or Gemini fallback) with auto-chunking."""
     if not srt_text or not srt_text.strip():
         return ""
+        
+    clean_k = api_key.strip()
+    if clean_k.startswith("nisay-") or clean_k == NISAY_API_KEY:
+        try:
+            print(f"Translating SRT directly via Nisay AI Gateway...")
+            nisay_trans = await translate_with_nisay(srt_text, clean_k)
+            if nisay_trans and len(nisay_trans.strip()) > 0:
+                return nisay_trans
+        except Exception as ne:
+            print(f"Nisay translation failed, falling back to Gemini: {ne}")
         
     # Split SRT by double newlines into blocks
     blocks = re.split(r'\n\s*\n', srt_text.strip())
@@ -2895,7 +3029,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     # Direct API Key paste auto-save (supports direct paste or key embedded anywhere in text)
     elif update.message.text and not update.message.text.startswith("/"):
-        key_match = re.search(r'(AIza[0-9A-Za-z\-_]{20,50}|AQ\.[0-9A-Za-z\-_]{20,80}|cc_[0-9A-Za-z\-_]{20,80})', update.message.text)
+        key_match = re.search(r'(AIza[0-9A-Za-z\-_]{20,50}|AQ\.[0-9A-Za-z\-_]{20,80}|cc_[0-9A-Za-z\-_]{20,80}|nisay-[0-9A-Za-z\-_]{20,80})', update.message.text)
         if key_match:
             matched = True
             raw_key = key_match.group(1).strip()
@@ -3281,11 +3415,11 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 return
                 
         transcribe_msg = await query.message.reply_text(
-            "🎙️ **កំពុងដំណើរការ AI Google Gemini...**\n"
+            "🎙️ **កំពុងដំណើរការ Nisay AI Gateway (100M Plan)...**\n"
             "កំពុងស្ដាប់យល់ន័យ បកប្រែភាសាចិនមកខ្មែរ\n"
             "និងបែងចែកសំឡេងប្រុស/ស្រីដោយស្វ័យប្រវត្ត...\n\n"
             "▓▓▓ [░░░░░░░░░░] 0% រង់ចាំ...\n\n"
-            "👉 អាចប្រើពេលប្រហែល ៣០ វិនាទីបាទ",
+            "👉 អាចប្រើពេលប្រហែល ២០ ទៅ ៤០ វិនាទីបាទ",
             parse_mode="Markdown"
         )
         
@@ -3317,18 +3451,18 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 
                 # Dynamic status explanation
                 if pct < 35:
-                    step_status = "📤 កំពុងបញ្ជូនទិន្នន័យសំឡេងទៅកាន់ Google AI..."
+                    step_status = "📤 កំពុងបញ្ជូនទិន្នន័យសំឡេងទៅកាន់ Nisay AI Gateway..."
                 elif pct < 75:
-                    step_status = "🎙️ AI កំពុងស្ដាប់ យល់ន័យ បកប្រែ និងបែងចែកសំឡេង (ប្រុស/ស្រី)..."
+                    step_status = "🎙️ Nisay Transcribe កំពុងស្ដាប់ យល់ន័យ និងបែងចែកសំឡេង..."
                 elif pct < 95:
-                    step_status = "✍️ កំពុងបម្លែងជាទម្រង់ Subtitle SRT ភាសាខ្មែរ..."
+                    step_status = "✍️ Gemini 3.8 Flash High កំពុងបកប្រែជាភាសាខ្មែរ..."
                 else:
-                    step_status = "✨ ជិតរួចរាល់ហើយ! កំពុងបញ្ចប់ការរៀបចំ Subtitle ចុងក្រោយ..."
+                    step_status = "✨ ជិតរួរាល់ហើយ! កំពុងបញ្ចប់ការរៀបចំ Subtitle ចុងក្រោយ..."
                     
                 filled = min(10, max(0, int(pct / 10)))
                 bar = "█" * filled + "░" * (10 - filled)
                 progress_text = (
-                    "⚡ **កំពុងដំណើរការ AI Google Gemini...**\n\n"
+                    "⚡ **កំពុងដំណើរការ Nisay AI Gateway (100M Tokens Plan)...**\n\n"
                     f"{duration_info}"
                     f"⏳ រយៈពេលដំណើរការ៖ {elapsed} វិនាទី\n"
                     f"📊 ស្ថានភាព៖ {step_status}\n\n"
@@ -3354,7 +3488,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 # Show 100% completed state briefly before delete
                 final_bar = "█" * 10
                 final_text = (
-                    "🎙️ **កំពុងដំណើរការ AI Google Gemini...**\n"
+                    "🎙️ **កំពុងដំណើរការ Nisay AI Gateway (100M Plan)...**\n"
                     "កំពុងស្ដាប់យល់ន័យ បកប្រែភាសាចិនមកខ្មែរ\n"
                     "និងបែងចែកសំឡេងប្រុស/ស្រីដោយស្វ័យប្រវត្ត...\n\n"
                     f"▓▓▓ [{final_bar}] 100% ជោគជ័យ!"
@@ -3371,10 +3505,10 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                     srt_file.write(srt_text)
                 user_data[user_id]["srt_path"] = auto_srt_path
                     
-                if is_admin_used or (custom_key and custom_key.startswith("cc_")):
+                if is_admin_used or (custom_key and (custom_key.startswith("cc_") or custom_key.startswith("nisay-") or custom_key == DEFAULT_SYSTEM_API_KEY)):
                     caption_text = (
                         f"📄 **នេះជាឯកសារ Subtitle SRT ខ្មែរដែលប្រព័ន្ធ AI បង្កើតជូនដោយស្វ័យប្រវត្តបាទ!**\n"
-                        f"*(ដំណើរការដោយ CodeCraft API 100M Tokens Plan)*"
+                        f"*(ដំណើរការដោយ Nisay AI Gateway 100M Tokens Plan · Transcribe & Translate)*"
                     )
                 else:
                     caption_text = (
@@ -4278,7 +4412,7 @@ async def set_key_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     add_user(user_id)
     
     full_text = update.message.text or ""
-    key_match = re.search(r'(AIza[0-9A-Za-z\-_]{20,50}|AQ\.[0-9A-Za-z\-_]{20,80})', full_text)
+    key_match = re.search(r'(AIza[0-9A-Za-z\-_]{20,50}|AQ\.[0-9A-Za-z\-_]{20,80}|cc_[0-9A-Za-z\-_]{20,80}|nisay-[0-9A-Za-z\-_]{20,80})', full_text)
     if key_match:
         api_key = key_match.group(1).strip()
     elif context.args and len(context.args) > 0:
