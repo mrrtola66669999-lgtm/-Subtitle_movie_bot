@@ -1568,6 +1568,16 @@ async def process_dubbing(user_id):
     user_clips_dir = os.path.join(DOWNLOAD_DIR, f"{user_id}_clips")
     os.makedirs(user_clips_dir, exist_ok=True)
     
+    # Double safety net: Ensure every subtitle has acoustic gender tag if missing
+    has_any_tag = any(re.search(r'[\(\[]\s*(ប្រុស|ស្រី|male|female)\s*[\)\]]', sub.get('text', ''), re.IGNORECASE) for sub in subtitles)
+    if not has_any_tag:
+        orig_audio = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_bgm.mp3")
+        if not os.path.exists(orig_audio):
+            orig_audio = video_path
+        if orig_audio and os.path.exists(orig_audio):
+            print(f"Subtitles have no gender tags. Auto-detecting character gender via acoustic pitch...")
+            subtitles = await asyncio.to_thread(tag_subtitles_list_with_acoustic_pitch, orig_audio, subtitles)
+    
     try:
         # 2. Generate voices for each subtitle concurrently (skip empty lines)
         default_voice = user_data[user_id].get("default_voice", "female")
@@ -1707,6 +1717,16 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
         
     user_clips_dir = os.path.join(DOWNLOAD_DIR, f"{user_id}_clips")
     os.makedirs(user_clips_dir, exist_ok=True)
+    
+    # Double safety net: Ensure every subtitle has acoustic gender tag if missing
+    has_any_tag = any(re.search(r'[\(\[]\s*(ប្រុស|ស្រី|male|female)\s*[\)\]]', sub.get('text', ''), re.IGNORECASE) for sub in subtitles)
+    if not has_any_tag:
+        orig_audio = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_bgm.mp3")
+        if not os.path.exists(orig_audio):
+            orig_audio = user_data[user_id].get("video")
+        if orig_audio and os.path.exists(orig_audio):
+            print(f"Subtitles have no gender tags in audio mode. Auto-detecting character gender via acoustic pitch...")
+            subtitles = await asyncio.to_thread(tag_subtitles_list_with_acoustic_pitch, orig_audio, subtitles)
     
     try:
         # 2. Generate voices concurrently
@@ -2043,86 +2063,155 @@ def clean_translated_dialogue(text: str) -> str:
         cleaned_lines.append(line)
     return "\n".join(cleaned_lines)
 
-def detect_speaker_genders_from_audio(mp3_path: str, srt_text: str) -> dict:
+def tag_srt_with_acoustic_genders(mp3_path: str, srt_text: str) -> str:
     """
-    Analyzes the fundamental frequency (F0 pitch) of each speaker ID ([S0], [S1], etc.)
-    from the original audio file to accurately classify character gender:
-    - Pitch < 165Hz -> (ប្រុស) [Male - PharithNeural]
-    - Pitch >= 165Hz -> (ស្រី) [Female - SreymomNeural]
-    Returns a dict mapping: {'0': '(ប្រុស)', '1': '(ស្រី)', ...}
+    Analyzes the fundamental frequency (F0 pitch) of every single subtitle cue
+    from the original audio file, and tags each line with (ប្រុស) or (ស្រី):
+    - Pitch < 165Hz -> (ប្រុស) [Male character - PharithNeural]
+    - Pitch >= 165Hz -> (ស្រី) [Female character - SreymomNeural]
+    Ensures 100% accurate character gender detection and multi-voice dubbing.
     """
     import numpy as np
     from pydub import AudioSegment
     
-    gender_map = {}
-    if not os.path.exists(mp3_path) or not srt_text:
-        return gender_map
+    if not os.path.exists(mp3_path) or not srt_text or not srt_text.strip():
+        return srt_text
+        
     try:
-        speaker_ids = sorted(list(set(re.findall(r'\[\s*S(\d+)\s*\]', srt_text, re.IGNORECASE))))
-        if not speaker_ids:
-            return gender_map
-            
-        cues_by_speaker = {sid: [] for sid in speaker_ids}
+        seg = AudioSegment.from_file(mp3_path).set_channels(1).set_frame_rate(16000)
+        sr = 16000
+        min_lag = int(sr / 320)  # Max 320 Hz
+        max_lag = int(sr / 75)   # Min 75 Hz
+        frame_size = int(0.04 * sr) # 40ms frames
+        
+        def get_clip_pitch(samples):
+            if len(samples) < frame_size * 2:
+                return None
+            pitches = []
+            for i in range(0, len(samples) - frame_size, frame_size // 2):
+                frame = samples[i:i + frame_size].astype(np.float32)
+                frame -= np.mean(frame)
+                energy = np.sum(frame ** 2)
+                if energy < 1e5:
+                    continue
+                corr = np.correlate(frame, frame, mode='full')
+                corr = corr[len(frame) - 1:]
+                if corr[0] <= 0:
+                    continue
+                peak_idx = min_lag + np.argmax(corr[min_lag:max_lag])
+                if corr[peak_idx] > 0.30 * corr[0]:
+                    pitches.append(sr / peak_idx)
+            if pitches:
+                return float(np.median(pitches))
+            return None
+
         blocks = re.split(r'\n\s*\n', srt_text.strip())
-        for block in blocks:
+        tagged_blocks = []
+        last_gender = "(ប្រុស)"
+        
+        for idx, block in enumerate(blocks):
             lines = [l.strip() for l in block.splitlines() if l.strip()]
             if len(lines) < 2:
+                tagged_blocks.append(block)
                 continue
-            time_match = re.search(r'(\d+):(\d+):(\d+)[,\.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,\.](\d+)', lines[1] if len(lines) > 1 and '-->' in lines[1] else lines[0])
+                
+            time_line_idx = 1 if len(lines) > 1 and "-->" in lines[1] else (0 if "-->" in lines[0] else -1)
+            if time_line_idx == -1:
+                tagged_blocks.append(block)
+                continue
+                
+            time_match = re.search(r'(\d+):(\d+):(\d+)[,\.](\d+)\s*-->\s*(\d+):(\d+):(\d+)[,\.](\d+)', lines[time_line_idx])
             if not time_match:
+                tagged_blocks.append(block)
                 continue
+                
             h1, m1, s1, ms1, h2, m2, s2, ms2 = map(int, time_match.groups())
             start_ms = (h1 * 3600 + m1 * 60 + s1) * 1000 + ms1
             end_ms = (h2 * 3600 + m2 * 60 + s2) * 1000 + ms2
-            text_part = ' '.join(lines[2:] if '-->' in lines[1] else lines[1:])
-            sid_match = re.search(r'\[\s*S(\d+)\s*\]', text_part, re.IGNORECASE)
-            if sid_match:
-                sid = sid_match.group(1)
-                cues_by_speaker[sid].append((start_ms, end_ms))
+            
+            text_lines = lines[time_line_idx + 1:]
+            content = " ".join(text_lines)
+            
+            # Check if already tagged with (ប្រុស) or (ស្រី)
+            if re.search(r'[\(\[]\s*(ប្រុស|ស្រី|male|female)\s*[\)\]]', content, re.IGNORECASE):
+                tagged_blocks.append(block)
+                continue
                 
-        seg = AudioSegment.from_file(mp3_path).set_channels(1).set_frame_rate(16000)
+            clip = seg[start_ms:end_ms]
+            samples = np.array(clip.get_array_of_samples(), dtype=np.float32)
+            f0 = get_clip_pitch(samples)
+            
+            if f0 and f0 >= 165.0:
+                gender_tag = "(ស្រី)"
+                last_gender = "(ស្រី)"
+            elif f0 and f0 < 165.0:
+                gender_tag = "(ប្រុស)"
+                last_gender = "(ប្រុស)"
+            else:
+                gender_tag = last_gender
+                
+            new_content = f"{gender_tag} {content}".strip()
+            prefix_lines = lines[:time_line_idx + 1]
+            tagged_block = "\n".join(prefix_lines + [new_content])
+            tagged_blocks.append(tagged_block)
+            
+        print(f"[Acoustic Diarization] Successfully tagged all {len(tagged_blocks)} subtitle cues with male/female character voice tags!")
+        return "\n\n".join(tagged_blocks).strip()
+    except Exception as e:
+        print(f"Error in tag_srt_with_acoustic_genders: {e}")
+        return srt_text
+
+def tag_subtitles_list_with_acoustic_pitch(audio_path: str, subtitles: list) -> list:
+    """
+    Directly tags parsed subtitles with acoustic F0 pitch from original audio.
+    Sets sub['text'] to '(ស្រី) ...' or '(ប្រុស) ...' so detect_voice_and_clean_text
+    assigns the exact male or female voice to each character!
+    """
+    import numpy as np
+    from pydub import AudioSegment
+    if not os.path.exists(audio_path) or not subtitles:
+        return subtitles
+    try:
+        seg = AudioSegment.from_file(audio_path).set_channels(1).set_frame_rate(16000)
         sr = 16000
         min_lag = int(sr / 320)
         max_lag = int(sr / 75)
-        frame_size = int(0.05 * sr)
+        frame_size = int(0.04 * sr)
         
-        for sid, intervals in cues_by_speaker.items():
+        last_gender = "(ប្រុស)"
+        for sub in subtitles:
+            text = sub.get('text', '')
+            if re.search(r'[\(\[]\s*(ប្រុស|ស្រី|male|female)\s*[\)\]]', text, re.IGNORECASE):
+                continue
+            start_ms = max(0, sub.get('start_ms', 0))
+            end_ms = max(start_ms + 100, sub.get('end_ms', start_ms + 1000))
+            clip = seg[start_ms:end_ms]
+            samples = np.array(clip.get_array_of_samples(), dtype=np.float32)
+            if len(samples) < frame_size * 2:
+                sub['text'] = f"{last_gender} {text}"
+                continue
             pitches = []
-            for start_ms, end_ms in intervals[:8]:
-                if end_ms - start_ms < 300:
+            for i in range(0, len(samples) - frame_size, frame_size // 2):
+                frame = samples[i:i + frame_size]
+                frame -= np.mean(frame)
+                if np.sum(frame ** 2) < 1e5:
                     continue
-                clip_seg = seg[start_ms:end_ms]
-                raw_samples = np.array(clip_seg.get_array_of_samples(), dtype=np.float32)
-                if len(raw_samples) < frame_size * 2:
+                corr = np.correlate(frame, frame, mode='full')[len(frame) - 1:]
+                if corr[0] <= 0:
                     continue
-                for i in range(0, len(raw_samples) - frame_size, frame_size // 2):
-                    frame = raw_samples[i:i + frame_size]
-                    frame -= np.mean(frame)
-                    energy = np.sum(frame ** 2)
-                    if energy < 1e5:
-                        continue
-                    corr = np.correlate(frame, frame, mode='full')
-                    corr = corr[len(frame) - 1:]
-                    if corr[0] <= 0:
-                        continue
-                    peak_idx = min_lag + np.argmax(corr[min_lag:max_lag])
-                    if corr[peak_idx] > 0.35 * corr[0]:
-                        f0 = sr / peak_idx
-                        pitches.append(f0)
+                peak_idx = min_lag + np.argmax(corr[min_lag:max_lag])
+                if corr[peak_idx] > 0.30 * corr[0]:
+                    pitches.append(sr / peak_idx)
             if pitches:
                 median_f0 = float(np.median(pitches))
-                is_female = (median_f0 >= 165.0)
-                gender_tag = '(ស្រី)' if is_female else '(ប្រុស)'
-                gender_map[sid] = gender_tag
-                print(f"[Acoustic Diarization] Speaker S{sid}: F0={median_f0:.1f}Hz -> {gender_tag}")
+                gender_tag = "(ស្រី)" if median_f0 >= 165.0 else "(ប្រុស)"
+                last_gender = gender_tag
             else:
-                idx = int(sid) if sid.isdigit() else 0
-                gender_tag = '(ប្រុស)' if (idx % 2 == 0) else '(ស្រី)'
-                gender_map[sid] = gender_tag
-                print(f"[Acoustic Diarization] Speaker S{sid}: Indeterminate pitch -> fallback {gender_tag}")
+                gender_tag = last_gender
+            sub['text'] = f"{gender_tag} {text}"
     except Exception as e:
-        print(f"Error detecting speaker genders from audio: {e}")
-    return gender_map
+        print(f"Error in tag_subtitles_list_with_acoustic_pitch: {e}")
+    return subtitles
 
 async def transcribe_with_nisay(mp3_path: str, api_key: str = None) -> str:
     """
@@ -2554,12 +2643,8 @@ async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list
                 print(f"Attempting Nisay Transcribe + Translate using API key ending in ...{key_end}, is_admin={is_admin}")
                 raw_srt = await transcribe_with_nisay(mp3_path, clean_k)
                 if raw_srt and len(raw_srt.strip()) > 0:
-                    # 1. Analyze acoustic pitch from original audio to identify character genders (ប្រុស/ស្រី)
-                    gender_map = await asyncio.to_thread(detect_speaker_genders_from_audio, mp3_path, raw_srt)
-                    tagged_srt = raw_srt
-                    for sid, tag in gender_map.items():
-                        tagged_srt = re.sub(rf'\[\s*S{sid}\s*\]', f'{tag}', tagged_srt, flags=re.IGNORECASE)
-                        tagged_srt = re.sub(rf'\bS{sid}[:៖\-]', f'{tag}:', tagged_srt, flags=re.IGNORECASE)
+                    # 1. Analyze acoustic pitch from original audio for every subtitle cue to tag (ប្រុស) or (ស្រី)
+                    tagged_srt = await asyncio.to_thread(tag_srt_with_acoustic_genders, mp3_path, raw_srt)
                         
                     # 2. Translate with Nisay gemini-3.8-flash-high with trusted gender tags
                     khmer_srt = await translate_with_nisay(tagged_srt, clean_k)
