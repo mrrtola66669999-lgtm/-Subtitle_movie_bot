@@ -3263,14 +3263,13 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 
         keyboard = [
             [
-                InlineKeyboardButton("👨 សំឡេងប្រុស (Pharith)", callback_data="voice_pref:male"),
-                InlineKeyboardButton("👩 សំឡេងស្រី (Sreymom)", callback_data="voice_pref:female")
+                InlineKeyboardButton("🎙️ បញ្ចូលសំឡេងដោយ Auto", callback_data="voice_pref:auto")
             ]
         ]
         reply_markup = InlineKeyboardMarkup(keyboard)
         msg = await update.message.reply_text(
-            "🎭 សូមជ្រើសរើសប្រភេទសំឡេងនិយាយចម្បងសម្រាប់វីដេអូនេះ៖\n\n"
-            "💡 **ចំណាំ**៖ ប្រសិនបើនៅក្នុងអត្ថបទ SRT មានដាក់ Tag ចំណាំ `[ប្រុស]` និង `[ស្រី]` នោះប្រព័ន្ធនឹង**ប្តូរសំឡេងដោយស្វ័យប្រវត្តិតែម្តង (Auto-Switch)**!",
+            "🎭 **ទទួលបានអត្ថបទ Subtitle SRT រួចរាល់ហើយ!**\n\n"
+            "👉 សូមចុចប៊ូតុងខាងក្រោមដើម្បីបង្កើត File សំឡេងខ្មែរ ដោយប្រព័ន្ធនឹង **Detect សំឡេងប្រុស ឬស្រីតាមតួអង្គដោយស្វ័យប្រវត្តិតែម្តង (Auto-Switch)** ៖",
             reply_markup=reply_markup,
             parse_mode="Markdown"
         )
@@ -3695,15 +3694,13 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                     
                 keyboard = [
                     [
-                        InlineKeyboardButton("👨 សំឡេងប្រុស (Pharith)", callback_data="voice_pref:male"),
-                        InlineKeyboardButton("👩 សំឡេងស្រី (Sreymom)", callback_data="voice_pref:female")
+                        InlineKeyboardButton("🎙️ បញ្ចូលសំឡេងដោយ Auto", callback_data="voice_pref:auto")
                     ]
                 ]
                 reply_markup = InlineKeyboardMarkup(keyboard)
                 msg = await query.message.reply_text(
-                    "🎭 ទទួលបាន Subtitle SRT រួចរាល់ដោយស្វ័យប្រវត្ត!\n"
-                    "សូមជ្រើសរើសប្រភេទសំឡេងនិយាយចម្បងសម្រាប់វីដេអូនេះ៖\n\n"
-                    "💡 **ចំណាំ**៖ ប្រព័ន្ធបានកំណត់ Tag `(ប្រុស)` និង `(ស្រី)` ឱ្យតួអង្គនីមួយៗរួចរាល់ហើយ ដូចនេះសំឡេងនិយាយនឹង**ប្តូរដោយស្វ័យប្រវត្តិតែម្តង (Auto-Switch)**!",
+                    "🎭 **ទទួលបាន Subtitle SRT រួចរាល់ដោយស្វ័យប្រវត្ត!**\n\n"
+                    "👉 សូមចុចប៊ូតុងខាងក្រោមដើម្បីបង្កើត File សំឡេងខ្មែរ ដោយប្រព័ន្ធនឹង **Detect សំឡេងប្រុស ឬស្រីតាមតួអង្គដោយស្វ័យប្រវត្តិតែម្តង (Auto-Switch)** ៖",
                     reply_markup=reply_markup,
                     parse_mode="Markdown"
                 )
@@ -4038,9 +4035,12 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         return
 
     if data.startswith("voice_pref:"):
-        pref = data.split(":")[1]  # "male" or "female"
+        pref = data.split(":")[1]  # "auto", "male", or "female"
         
-        if pref == "male":
+        if pref == "auto":
+            user_data[user_id]["default_voice"] = "male"
+            voice_label = "🎙️ បញ្ចូលសំឡេងដោយ Auto"
+        elif pref == "male":
             user_data[user_id]["default_voice"] = "male"
             voice_label = "👨 សំឡេងប្រុស (Pharith)"
         else: # female
