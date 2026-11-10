@@ -1132,18 +1132,39 @@ def update_user_quota(telegram_id: int, usage_count: int, last_date: str):
     db_execute("UPDATE users SET usage_count = ?, last_use_date = ? WHERE telegram_id = ?", (usage_count, last_date, telegram_id))
 
 def save_premium_backup():
-    """Saves active premium users to premium_users.json for permanent offline/restart recovery."""
+    """Saves active premium users to premium_users.json for permanent offline/restart recovery with lossless merging."""
     try:
-        rows = db_fetchall("SELECT telegram_id, is_premium, premium_until FROM users WHERE is_premium = 1")
         now = int(time.time())
-        active = []
-        for r in rows:
-            uid = r.get("telegram_id")
-            until = r.get("premium_until") or 0
-            if uid and (until > now or until == 0):
-                active.append({"telegram_id": int(uid), "premium_until": int(until)})
+        active_map = {}
+        # 1. First preserve any existing users in backup file so transient DB outages never wipe users
+        if os.path.exists("premium_users.json"):
+            try:
+                with open("premium_users.json", "r", encoding="utf-8") as bf:
+                    b_items = json.load(bf)
+                    for item in b_items:
+                        b_uid = item.get("telegram_id")
+                        b_ts = item.get("premium_until", 0)
+                        if b_uid and (b_ts > now or b_ts == 0):
+                            active_map[int(b_uid)] = int(b_ts)
+            except Exception as bf_e:
+                print(f"Notice loading premium_users.json: {bf_e}")
+                
+        # 2. Merge with current database active users (keep whichever expiry is further in future)
+        try:
+            rows = db_fetchall("SELECT telegram_id, is_premium, premium_until FROM users WHERE is_premium = 1")
+            for r in rows:
+                uid = r.get("telegram_id")
+                until = r.get("premium_until") or 0
+                if uid and (until > now or until == 0):
+                    existing = active_map.get(int(uid), 0)
+                    active_map[int(uid)] = max(existing, int(until))
+        except Exception as db_e:
+            print(f"Notice querying database in save_premium_backup: {db_e}")
+
+        active = [{"telegram_id": k, "premium_until": v} for k, v in active_map.items()]
         with open("premium_users.json", "w", encoding="utf-8") as f:
             json.dump(active, f, indent=2)
+        print(f"Saved {len(active)} active premium users to premium_users.json backup.")
     except Exception as e:
         print(f"Error saving premium backup: {e}")
 
@@ -1599,6 +1620,8 @@ async def process_dubbing(user_id):
         tasks = []
         for i, sub in enumerate(subtitles):
             voice, clean_text = detect_voice_and_clean_text(sub['text'], default_voice=default_voice)
+            if clean_text.strip() and re.search(r'[\u4e00-\u9fff]', clean_text):
+                clean_text = await inline_translate_text_to_khmer(clean_text)
             if clean_text.strip():
                 char_count = len(clean_text)
                 mouth_dur_ms = max(400, sub['end_ms'] - sub['start_ms'])
@@ -1735,6 +1758,8 @@ async def process_dubbing_audio(user_id, keep_bgm=True, query=None, context=None
         subtitles_to_generate = []
         for i, sub in enumerate(subtitles):
             voice, clean_text = detect_voice_and_clean_text(sub['text'], default_voice=default_voice)
+            if clean_text.strip() and re.search(r'[\u4e00-\u9fff]', clean_text):
+                clean_text = await inline_translate_text_to_khmer(clean_text)
             sub['voice'] = voice
             sub['clean_text'] = clean_text
             if clean_text.strip():
@@ -2250,11 +2275,45 @@ async def transcribe_with_nisay(mp3_path: str, api_key: str = None) -> str:
             print(f"[Nisay Transcribe] Completed successfully! Received {len(srt_output)} chars.")
             return srt_output
 
+async def inline_translate_text_to_khmer(text: str) -> str:
+    """Translates a single short dialogue snippet to Khmer if Chinese characters are detected."""
+    if not text or not re.search(r'[\u4e00-\u9fff]', text):
+        return text
+    try:
+        import aiohttp
+        url = f"{NISAY_BASE_URL}/translate"
+        headers = {
+            "Authorization": f"Bearer {NISAY_API_KEY}",
+            "Content-Type": "application/json",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+        }
+        payload = {
+            "text": [text],
+            "source_lang": "auto",
+            "target_lang": "km",
+            "model": "gemini-3.8-flash-high",
+            "category": "chinese_general"
+        }
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
+            async with session.post(url, headers=headers, json=payload) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    translations = data.get("translations", [])
+                    if translations and translations[0].get("text"):
+                        res_str = clean_translated_dialogue(translations[0]["text"].strip())
+                        if res_str and not re.search(r'[\u4e00-\u9fff]', res_str):
+                            return res_str
+    except Exception as e:
+        print(f"Inline Nisay translation notice: {e}")
+    return text
+
 async def translate_with_nisay(srt_text: str, api_key: str = None) -> str:
     """
     Translates SubRip SRT text into natural, fluent Khmer using Nisay AI Gateway /translate.
     Model: gemini-3.8-flash-high, category: chinese_general.
-    Batches large files (25 blocks per batch) to ensure complete translation of long movies/dramas.
+    Uses high-speed batch list translation ("text": [lines]) as specified in Nisay Prompt v3.2
+    to achieve ultra-fast translation (~10-15s per batch) with 100% preservation of timestamps
+    and (ប្រុស) / (ស្រី) gender tags.
     """
     import aiohttp
     import json
@@ -2270,51 +2329,147 @@ async def translate_with_nisay(srt_text: str, api_key: str = None) -> str:
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
     }
     
+    # 1. Parse SRT into structured cues
+    time_rx = re.compile(
+        r'(\d{1,2}:\d{2}(?::\d{2})?(?:[,\.]\d{1,3})?)\s*(?:-->|->|to|~|-)\s*(\d{1,2}:\d{2}(?::\d{2})?(?:[,\.]\d{1,3})?)'
+    )
     blocks = re.split(r'\n\s*\n', srt_text.strip())
-    valid_blocks = [b.strip() for b in blocks if b.strip()]
-    if not valid_blocks:
+    cues = []
+    has_timing = False
+    
+    for b in blocks:
+        lines = [l.strip() for l in b.splitlines() if l.strip()]
+        if not lines:
+            continue
+        timing_line = None
+        for l in lines:
+            if time_rx.search(l):
+                timing_line = l
+                has_timing = True
+                break
+        if timing_line:
+            text_lines = [l for l in lines if not l.isdigit() and not time_rx.search(l)]
+            cues.append({
+                "timing": timing_line,
+                "text": " ".join(text_lines).strip()
+            })
+        else:
+            cues.append({
+                "timing": None,
+                "text": " ".join(lines).strip()
+            })
+            
+    if not cues:
         return ""
         
-    chunk_size = 25
-    chunks = []
-    for i in range(0, len(valid_blocks), chunk_size):
-        chunks.append("\n\n".join(valid_blocks[i:i+chunk_size]))
-        
-    print(f"[Nisay Translate] Translating {len(valid_blocks)} subtitle blocks in {len(chunks)} batch(es)...")
-    
-    timeout = aiohttp.ClientTimeout(total=180)
-    translated_parts = []
-    
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        for idx, chunk in enumerate(chunks):
-            payload = {
-                "model": "gemini-3.8-flash-high",
-                "category": "chinese_general",
-                "target_lang": "km",
-                "text": chunk
-            }
-            try:
-                print(f"[Nisay Translate] Sending batch {idx+1}/{len(chunks)}...")
+    # If no timing cues found, translate as plain text string
+    if not has_timing:
+        payload = {
+            "text": srt_text,
+            "source_lang": "auto",
+            "target_lang": "km",
+            "model": "gemini-3.8-flash-high",
+            "category": "chinese_general"
+        }
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session:
                 async with session.post(url, headers=headers, json=payload) as resp:
-                    resp_data = await resp.json(content_type=None)
-                    if resp.status == 200 and isinstance(resp_data, dict):
-                        trans = resp_data.get("translated_text") or resp_data.get("text")
-                        if not trans and "translations" in resp_data and resp_data["translations"]:
-                            trans = resp_data["translations"][0].get("text")
+                    if resp.status == 200:
+                        data = await resp.json(content_type=None)
+                        trans = data.get("translated_text") or data.get("text")
                         if trans and trans.strip():
-                            translated_parts.append(trans.strip())
+                            return clean_translated_dialogue(trans.strip())
+        except Exception as e:
+            print(f"[Nisay Translate] Plaintext translation error: {e}")
+        return srt_text
+        
+    non_empty_indices = [i for i, c in enumerate(cues) if c["text"]]
+    if not non_empty_indices:
+        return srt_text
+
+    texts_to_translate = [cues[i]["text"] for i in non_empty_indices]
+    batch_size = 15
+    translated_texts = []
+    
+    print(f"[Nisay Translate] Translating {len(texts_to_translate)} cues in batches of {batch_size} via gemini-3.8-flash-high...")
+    
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session:
+        for b_idx in range(0, len(texts_to_translate), batch_size):
+            batch = texts_to_translate[b_idx:b_idx+batch_size]
+            payload = {
+                "text": batch,
+                "source_lang": "auto",
+                "target_lang": "km",
+                "model": "gemini-3.8-flash-high",
+                "category": "chinese_general"
+            }
+            batch_success = False
+            for attempt in range(1, 3):
+                try:
+                    async with session.post(url, headers=headers, json=payload) as resp:
+                        if resp.status == 200:
+                            data = await resp.json(content_type=None)
+                            items = data.get("translations", [])
+                            if items and len(items) == len(batch):
+                                for item in items:
+                                    translated_texts.append(item.get("text", ""))
+                                batch_success = True
+                                break
+                            elif items:
+                                for item in items:
+                                    translated_texts.append(item.get("text", ""))
+                                while len(translated_texts) < (b_idx + len(batch)):
+                                    translated_texts.append("")
+                                batch_success = True
+                                break
                         else:
-                            translated_parts.append(chunk)
-                    else:
-                        print(f"[Nisay Translate] Batch {idx+1} returned status {resp.status}")
-                        translated_parts.append(chunk)
-            except Exception as ce:
-                print(f"[Nisay Translate] Batch {idx+1} error: {ce}")
-                translated_parts.append(chunk)
+                            print(f"[Nisay Translate] Batch {b_idx//batch_size + 1} attempt {attempt} returned status {resp.status}")
+                except Exception as b_err:
+                    print(f"[Nisay Translate] Batch {b_idx//batch_size + 1} attempt {attempt} error: {b_err}")
+                await asyncio.sleep(1.0)
                 
-    final_srt = "\n\n".join(translated_parts).strip()
-    final_srt = clean_translated_dialogue(final_srt)
-    print(f"[Nisay Translate] Full translation complete! Total length: {len(final_srt)} chars.")
+            if not batch_success:
+                # If Nisay batch failed, fallback to Gemini REST for this batch to ensure 100% Khmer translation
+                print(f"[Nisay Translate] Falling back to Gemini for batch {b_idx//batch_size + 1}...")
+                chunk_srt_lines = []
+                for sub_i, line_text in enumerate(batch):
+                    chunk_srt_lines.append(f"{sub_i+1}\n00:00:00,000 --> 00:00:02,000\n{line_text}")
+                chunk_srt = "\n\n".join(chunk_srt_lines)
+                try:
+                    gemini_srt = await _translate_single_srt_chunk(chunk_srt, BACKUP_GEMINI_API_KEY, False)
+                    if gemini_srt and len(gemini_srt.strip()) > 0:
+                        parsed_gemini = parse_srt_content(gemini_srt)
+                        if parsed_gemini:
+                            for p_sub in parsed_gemini:
+                                translated_texts.append(p_sub.get("text", ""))
+                            while len(translated_texts) < (b_idx + len(batch)):
+                                translated_texts.append("")
+                            batch_success = True
+                except Exception as fb_e:
+                    print(f"[Nisay Translate] Gemini fallback failed for batch {b_idx//batch_size + 1}: {fb_e}")
+                    
+            if not batch_success:
+                # As absolute last resort, append the original text
+                for t in batch:
+                    translated_texts.append(t)
+
+    # Reconstruct cues with translated texts
+    for idx, orig_idx in enumerate(non_empty_indices):
+        if idx < len(translated_texts) and translated_texts[idx].strip():
+            cues[orig_idx]["text"] = clean_translated_dialogue(translated_texts[idx].strip())
+
+    # Format into standard valid SRT
+    srt_out = []
+    counter = 1
+    for c in cues:
+        if c.get("timing"):
+            srt_out.append(f"{counter}\n{c['timing']}\n{c['text']}")
+            counter += 1
+        elif c.get("text"):
+            srt_out.append(c["text"])
+            
+    final_srt = "\n\n".join(srt_out).strip()
+    print(f"[Nisay Translate] Full translation complete! Reconstructed {counter-1} subtitle cues ({len(final_srt)} chars).")
     return final_srt
 
 async def transcribe_audio_to_srt(mp3_path: str, api_key: str, is_admin: bool = False) -> str:
@@ -2647,9 +2802,25 @@ async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list
                     # 2. Translate with Nisay gemini-3.8-flash-high with trusted gender tags
                     khmer_srt = await translate_with_nisay(tagged_srt, clean_k)
                     if khmer_srt and len(khmer_srt.strip()) > 0:
+                        # Safety check: if any Chinese characters remain, auto-translate with fallback
+                        if re.search(r'[\u4e00-\u9fff]', khmer_srt):
+                            print("Chinese characters remaining in Nisay translation output. Translating via Gemini fallback...")
+                            try:
+                                translated_fb = await translate_srt_to_khmer(khmer_srt, BACKUP_GEMINI_API_KEY, False)
+                                if translated_fb and len(translated_fb.strip()) > 0:
+                                    khmer_srt = translated_fb
+                            except Exception as fb_e:
+                                print(f"Fallback translation error: {fb_e}")
                         print(f"Nisay Transcribe + Translate pipeline successful using key ending in ...{key_end}")
                         return khmer_srt, api_key, is_admin
-                    return tagged_srt, api_key, is_admin
+                    elif tagged_srt and len(tagged_srt.strip()) > 0:
+                        print("Nisay translation failed to return output. Translating tagged SRT via Gemini fallback...")
+                        try:
+                            translated_fb = await translate_srt_to_khmer(tagged_srt, BACKUP_GEMINI_API_KEY, False)
+                            if translated_fb and len(translated_fb.strip()) > 0:
+                                return translated_fb, api_key, is_admin
+                        except Exception as fb_e:
+                            print(f"Fallback translation error: {fb_e}")
             
             # 2. Secondary Engine: Google Gemini REST
             print(f"Attempting transcription using API key ending in ...{key_end}, is_admin={is_admin}")
@@ -2842,8 +3013,10 @@ async def translate_srt_to_khmer(srt_text: str, api_key: str, is_admin: bool = F
         try:
             print(f"Translating SRT directly via Nisay AI Gateway...")
             nisay_trans = await translate_with_nisay(srt_text, clean_k)
-            if nisay_trans and len(nisay_trans.strip()) > 0:
+            if nisay_trans and len(nisay_trans.strip()) > 0 and not re.search(r'[\u4e00-\u9fff]', nisay_trans):
                 return nisay_trans
+            elif nisay_trans and len(nisay_trans.strip()) > 0:
+                print("Nisay returned text with Chinese remaining. Passing to Gemini fallback...")
         except Exception as ne:
             print(f"Nisay translation failed, falling back to Gemini: {ne}")
         
@@ -3089,13 +3262,11 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if is_payment_keyword or is_receipt_upload:
             # Check if user has any pending payment and try to verify immediately
             try:
-                conn = sqlite3.connect(DB_FILE)
-                cursor = conn.cursor()
-                cursor.execute("SELECT md5, message_id, days FROM pending_payments WHERE telegram_id = ? ORDER BY created_at DESC LIMIT 1", (user_id,))
-                row = cursor.fetchone()
-                conn.close()
+                row = get_latest_pending_payment(user_id)
                 if row:
-                    p_md5, p_msg_id, p_days = row[0], row[1], row[2]
+                    p_md5 = row.get("md5") if isinstance(row, dict) else row[0]
+                    p_msg_id = row.get("message_id") if isinstance(row, dict) else row[1]
+                    p_days = row.get("days") if isinstance(row, dict) else row[2]
                     status = await check_payment_and_update(user_id, p_md5, p_msg_id, context.bot, days=p_days)
                     if status == "SUCCESS":
                         return
@@ -4397,6 +4568,7 @@ def sync_exact_premium_endpoint():
             (6484214303, 26, 1),
             (7552264514, 27, 4),
             (7566794522, 27, 15),
+            (7806076196, 15, 0),
             (1076261221, 52, 22),
             (712626518, 57, 1),
             (6056339884, 74, 1),
@@ -4893,6 +5065,7 @@ def main():
             (6484214303, 26, 1),
             (7552264514, 27, 4),
             (7566794522, 27, 15),
+            (7806076196, 15, 0),
             (1076261221, 52, 22),
             (712626518, 57, 1),
             (6056339884, 74, 1),
