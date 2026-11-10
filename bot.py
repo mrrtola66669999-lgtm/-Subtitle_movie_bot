@@ -396,6 +396,7 @@ async def sync_clip_to_duration(wav_path: str, target_dur_ms: int):
     if not os.path.exists(wav_path) or target_dur_ms < 300:
         return
     try:
+        import wave
         with wave.open(wav_path, 'rb') as wf:
             n_frames = wf.getnframes()
             framerate = wf.getframerate()
@@ -682,38 +683,55 @@ BAKONG_CITY = "Phnom Penh"
 BAKONG_API_TOKEN = os.getenv("BAKONG_API_TOKEN", "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJkYXRhIjp7ImlkIjoiMTE3YTYxZGFiZGI4NDI2ZCJ9LCJpYXQiOjE3ODQ4MjQwNjIsImV4cCI6MTc5MjYwMDA2Mn0._0fe-7upa9j-HM5BcxR29qd5eZwjPLVVA1hq34trJ_k")
 
 def is_jla_transaction_approved(res_json: dict) -> bool:
-    """Checks if a JLA Payway response indicates payment approval."""
+    """Checks strictly whether a JLA Payway response proves actual payment approval."""
     if not isinstance(res_json, dict):
         return False
-    status_field = res_json.get("status")
-    if isinstance(status_field, str) and status_field.lower() in ["approved", "success", "paid", "00"]:
-        return True
-    if isinstance(status_field, dict):
-        code_val = str(status_field.get("code", "")).strip()
-        msg_val = str(status_field.get("message", "")).lower().strip()
-        if code_val in ["00", "200", "0"] or msg_val in ["approved", "success", "paid", "ok"]:
-            return True
-    if res_json.get("success") is True and str(res_json.get("code", "")).upper() in ["ALREADY_PAID", "PAID", "APPROVED", "00", "SUCCESS"]:
-        return True
-    if str(res_json.get("code", "")).upper() in ["ALREADY_PAID", "PAYMENT_ALREADY_PAID", "TRANSACTION_ALREADY_PAID"]:
-        return True
-        
+
     data = res_json.get("data")
     if isinstance(data, dict):
-        action = str(data.get("action", "")).lower()
-        if action in ["approved", "success", "paid", "payment"]:
+        action = str(data.get("action", "")).lower().strip()
+        receipt = str(data.get("download_receipt", "")).strip()
+
+        # Unpaid, pending, or error actions MUST strictly return False
+        if action in ["request_qr", "pending", "create", "unpaid", "waiting", "expired", "timeout", "timed_out", "failed", "cancelled", "declined", "error"]:
+            return False
+
+        # Explicit approved/paid actions
+        if action in ["approved", "paid", "completed", "payment"]:
             return True
-        receipt = data.get("download_receipt")
-        if receipt and str(receipt).strip() != "":
+
+        # Non-empty PayWay receipt URL proves payment cleared
+        if receipt.startswith("http://") or receipt.startswith("https://"):
             return True
+
+        # Nested status inside data.message ONLY if actual tran_id is non-empty
         status_sub = data.get("message")
         if isinstance(status_sub, dict):
             sub_code = str(status_sub.get("code", "")).strip()
+            sub_tran = str(status_sub.get("tran_id", "")).strip()
             sub_msg = str(status_sub.get("message", "")).lower().strip()
-            if sub_code in ["00", "200"] or sub_msg in ["approved", "success", "paid"]:
+            if sub_tran != "" and (sub_code in ["00", "200"] or sub_msg in ["approved", "paid", "success"]):
                 return True
-        if action and action not in ["request_qr", "pending", "create", "expired", "timeout", "timed_out", "failed"]:
+
+    # Explicit ALREADY_PAID gateway codes
+    code_top = str(res_json.get("code", "")).upper().strip()
+    if code_top in ["ALREADY_PAID", "PAYMENT_ALREADY_PAID", "TRANSACTION_ALREADY_PAID", "PAID", "APPROVED"]:
+        return True
+
+    # Top-level status field (webhooks send {'status': 'approved'})
+    status_field = res_json.get("status")
+    if isinstance(status_field, str):
+        if status_field.lower().strip() in ["approved", "paid", "completed"]:
             return True
+    elif isinstance(status_field, dict):
+        # NOTE: JLA Payway check-payment-status returns status={"code":"00","message":"Success","tran_id":""}
+        # EVEN FOR UNPAID "request_qr" transactions! Require non-empty tran_id here.
+        code_val = str(status_field.get("code", "")).strip()
+        tran_id_val = str(status_field.get("tran_id", "")).strip()
+        msg_val = str(status_field.get("message", "")).lower().strip()
+        if tran_id_val != "" and (code_val in ["00", "200"] or msg_val in ["approved", "paid", "success"]):
+            return True
+
     return False
 
 def create_khqr_card_bytes(qr_payload: str, merchant_name: str = "TOLA CHENDA") -> bytes:
@@ -4399,10 +4417,13 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
             await asyncio.sleep(1.5)
             status = await check_payment_and_update(user_id, txn_id, query.message.message_id, context.bot, days=days)
 
-        # 4. If still pending, check if any other pending payment for this user exists
+        # 4. If still pending, check if any other recent pending payment for this user exists
         if status != "SUCCESS":
             try:
-                other_rows = db_fetchall("SELECT md5, days FROM pending_payments WHERE telegram_id = ? AND md5 != ?", (user_id, txn_id))
+                other_rows = db_fetchall(
+                    "SELECT md5, days FROM pending_payments WHERE telegram_id = ? AND md5 != ? ORDER BY created_at DESC LIMIT 4",
+                    (user_id, txn_id)
+                )
                 for row in other_rows:
                     other_md5 = row.get("md5") if isinstance(row, dict) else row[0]
                     other_days = row.get("days") if isinstance(row, dict) else (row[1] if len(row) > 1 else days)
@@ -4412,11 +4433,6 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                         break
             except Exception as e:
                 print(f"Error checking alternate MD5s: {e}")
-
-        # 5. If user already became premium via webhook during this check, make sure QR is cleared and start menu is sent
-        if status != "SUCCESS" and is_user_premium(user_id):
-            status = "SUCCESS"
-            await notify_payment_success(context.bot, user_id, days, query.message.message_id, txn_id=txn_id, force_notify=True)
 
         if status == "SUCCESS":
             print(f"User {user_id} verified successfully via button click.")
@@ -4827,14 +4843,21 @@ async def payment_webhook(request: Request):
             status_str = "success" if status_raw == 200 else str(status_raw)
             
         data_obj = data.get("data") if isinstance(data.get("data"), dict) else {}
-        action = str(data_obj.get("action", "")).lower()
-        
-        is_paid = (
-            status_str in ["success", "approved", "paid", "00", "ok"]
-            or action in ["approved", "success", "paid", "payment"]
-            or is_jla_transaction_approved(data)
-            or data.get("approved") is True
-            or data.get("success") is True
+        action = str(data_obj.get("action", "")).lower().strip()
+        receipt = str(data_obj.get("download_receipt", "")).strip()
+
+        explicitly_unpaid = (
+            action in ["request_qr", "pending", "create", "unpaid", "waiting", "expired", "timeout", "timed_out", "failed", "cancelled", "declined", "error"]
+            or status_str in ["pending", "unpaid", "failed", "cancelled", "expired"]
+        )
+
+        is_paid = (not explicitly_unpaid) and (
+            is_jla_transaction_approved(data)
+            or action in ["approved", "paid", "completed", "payment"]
+            or (status_str in ["approved", "paid", "completed"] if isinstance(status_raw, str) else False)
+            or (status_str == "success" and isinstance(status_raw, str) and not data_obj)
+            or (data.get("approved") is True)
+            or bool(receipt.startswith("http://") or receipt.startswith("https://"))
         )
         
         if is_paid:
