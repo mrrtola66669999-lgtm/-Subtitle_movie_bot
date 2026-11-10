@@ -686,7 +686,12 @@ def is_jla_transaction_approved(res_json: dict) -> bool:
     status_field = res_json.get("status")
     if isinstance(status_field, str) and status_field.lower() in ["approved", "success", "paid", "00"]:
         return True
-    if res_json.get("success") is True and res_json.get("code") in ["ALREADY_PAID", "PAID", "APPROVED"]:
+    if isinstance(status_field, dict):
+        code_val = str(status_field.get("code", "")).strip()
+        msg_val = str(status_field.get("message", "")).lower().strip()
+        if code_val in ["00", "200", "0"] or msg_val in ["approved", "success", "paid", "ok"]:
+            return True
+    if res_json.get("success") is True and str(res_json.get("code", "")).upper() in ["ALREADY_PAID", "PAID", "APPROVED", "00", "SUCCESS"]:
         return True
     if str(res_json.get("code", "")).upper() in ["ALREADY_PAID", "PAYMENT_ALREADY_PAID", "TRANSACTION_ALREADY_PAID"]:
         return True
@@ -699,16 +704,13 @@ def is_jla_transaction_approved(res_json: dict) -> bool:
         receipt = data.get("download_receipt")
         if receipt and str(receipt).strip() != "":
             return True
-        status_obj = res_json.get("status")
-        if isinstance(status_obj, dict):
-            code_val = str(status_obj.get("code", ""))
-            tran_id_val = str(status_obj.get("tran_id", "")).strip()
-            msg_val = str(status_obj.get("message", "")).lower()
-            if code_val in ["00", "200"] and tran_id_val != "":
+        status_sub = data.get("message")
+        if isinstance(status_sub, dict):
+            sub_code = str(status_sub.get("code", "")).strip()
+            sub_msg = str(status_sub.get("message", "")).lower().strip()
+            if sub_code in ["00", "200"] or sub_msg in ["approved", "success", "paid"]:
                 return True
-            if msg_val in ["approved", "paid", "success"] and tran_id_val != "":
-                return True
-        if action and action not in ["request_qr", "pending", "create", "expired", "timeout", "timed_out"]:
+        if action and action not in ["request_qr", "pending", "create", "expired", "timeout", "timed_out", "failed"]:
             return True
     return False
 
@@ -947,6 +949,107 @@ def db_fetchall(sql: str, params: tuple = ()):
     finally:
         conn.close()
 
+processed_payments_set = set()
+notified_payments_set = set()
+
+def mark_payment_processed(txn_id: str, telegram_id: int, days: int) -> bool:
+    """Returns True if freshly marked, False if already marked."""
+    if not txn_id:
+        return True
+    s_id = str(txn_id).strip()
+    if not s_id:
+        return True
+    if s_id in processed_payments_set:
+        return False
+    processed_payments_set.add(s_id)
+    try:
+        conn, is_pg = get_db_connection()
+        try:
+            cursor = conn.cursor()
+            now_ts = int(time.time())
+            if is_pg:
+                cursor.execute(
+                    "INSERT INTO processed_payments (txn_id, telegram_id, days, created_at) VALUES (%s, %s, %s, %s) ON CONFLICT (txn_id) DO NOTHING",
+                    (s_id, telegram_id, days, now_ts)
+                )
+            else:
+                cursor.execute(
+                    "INSERT OR IGNORE INTO processed_payments (txn_id, telegram_id, days, created_at) VALUES (?, ?, ?, ?)",
+                    (s_id, telegram_id, days, now_ts)
+                )
+            conn.commit()
+            return True
+        finally:
+            conn.close()
+    except Exception as e:
+        print(f"Error marking payment processed {s_id}: {e}")
+        return True
+
+def get_payment_success_markup():
+    keyboard = [
+        [InlineKeyboardButton("🤖 Bot ទាញយកវីដេអូ", url="https://t.me/Downloadvideopro168_bot")]
+    ]
+    return InlineKeyboardMarkup(keyboard)
+
+def get_payment_success_text(days: int = 30, expiry_str: str = "") -> str:
+    expiry_info = f" (ផុតកំណត់៖ `{expiry_str}`)" if expiry_str else f" (រយៈពេល **{days} ថ្ងៃ**)"
+    return (
+        f"🎉 **ការទូទាត់ប្រាក់ទទួលបានជោគជ័យ!**\n\n"
+        f"សូមអបអរសាទរ! គណនីរបស់អ្នកត្រូវបានដំឡើងជា **💎 Premium Member**{expiry_info} រួចរាល់ហើយបាទ។\n\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"🎬 **លោកអ្នកអាចចាប់ផ្តើមប្រើប្រាស់ Bot បានភ្លាមៗ៖**\n"
+        f"១. ផ្ញើលីងវីដេអូ (Kuaishou, TikTok, Facebook...) ឬ File វីដេអូ MP4\n"
+        f"២. ចុច **✨ បង្កើត SRT ដោយស្វ័យប្រវត្ត (Auto-SRT)**\n"
+        f"៣. ជ្រើសរើសសំឡេងដើម្បីបញ្ចូលសំឡេងជាភាសាខ្មែរភ្លាមៗ!\n\n"
+        f"💡 **ជំនួយបន្ថែម**៖ ប្រសិនបើបងចង់ទាញយកវីដេអូរឿងជាមុន សូមចុចប៊ូតុង **«🤖 Bot ទាញយកវីដេអូ»** ខាងក្រោមបាទ!\n"
+        f"━━━━━━━━━━━━━━━━━━━━"
+    )
+
+async def notify_payment_success(bot, telegram_id: int, days: int, qr_message_id: int = None, txn_id: str = None, force_notify: bool = False):
+    """Deletes the QR code message and sends the interactive welcome / start dubbing menu."""
+    qr_deleted = False
+    if qr_message_id:
+        try:
+            await bot.delete_message(chat_id=telegram_id, message_id=qr_message_id)
+            qr_deleted = True
+            print(f"Deleted QR code message {qr_message_id} for user {telegram_id}")
+        except Exception as e:
+            print(f"Notice deleting QR message {qr_message_id}: {e}")
+
+    notify_key = f"{telegram_id}:{qr_message_id}" if qr_message_id else (str(txn_id) if txn_id else None)
+    if not force_notify and not qr_deleted:
+        if notify_key and notify_key in notified_payments_set:
+            return
+        if txn_id and str(txn_id) in notified_payments_set:
+            return
+    if notify_key:
+        notified_payments_set.add(notify_key)
+    if txn_id:
+        notified_payments_set.add(str(txn_id))
+
+    # Fetch updated expiry
+    user = get_user(telegram_id)
+    expiry = (user.get("premium_until") or 0) if user else 0
+    expiry_str = ""
+    if expiry > 0:
+        from datetime import datetime
+        cambodia_expiry = expiry + 25200
+        dt_object = datetime.utcfromtimestamp(cambodia_expiry)
+        expiry_str = dt_object.strftime("%d/%m/%Y %H:%M:%S")
+
+    success_msg = get_payment_success_text(days=days, expiry_str=expiry_str)
+    markup = get_payment_success_markup()
+    try:
+        await bot.send_message(
+            chat_id=telegram_id,
+            text=success_msg,
+            reply_markup=markup,
+            parse_mode="Markdown"
+        )
+        print(f"Sent payment success message to User: {telegram_id}")
+    except Exception as e:
+        print(f"Failed to send payment success message: {e}")
+
 def init_db():
     """Initializes database schema and ensures all user tables and startup users exist."""
     conn, is_pg = get_db_connection()
@@ -972,6 +1075,14 @@ def init_db():
                     created_at BIGINT
                 );
             """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS processed_payments (
+                    txn_id TEXT PRIMARY KEY,
+                    telegram_id BIGINT,
+                    days INTEGER,
+                    created_at BIGINT
+                );
+            """)
             conn.commit()
             print("PostgreSQL Cloud Database initialized successfully.")
         else:
@@ -987,6 +1098,14 @@ def init_db():
                     md5 TEXT PRIMARY KEY,
                     telegram_id INTEGER,
                     message_id INTEGER,
+                    days INTEGER,
+                    created_at INTEGER
+                )
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS processed_payments (
+                    txn_id TEXT PRIMARY KEY,
+                    telegram_id INTEGER,
                     days INTEGER,
                     created_at INTEGER
                 )
@@ -1091,6 +1210,14 @@ def init_db():
                 cursor.execute("UPDATE users SET custom_api_key = ? WHERE telegram_id = ? AND (custom_api_key IS NULL OR custom_api_key = '')", (k, uid))
 
         conn.commit()
+        try:
+            cursor.execute("SELECT txn_id FROM processed_payments")
+            for r in cursor.fetchall():
+                t_val = r["txn_id"] if isinstance(r, dict) else r[0]
+                if t_val:
+                    processed_payments_set.add(str(t_val))
+        except Exception:
+            pass
     except Exception as e:
         print(f"Error in init_db: {e}")
     finally:
@@ -1299,14 +1426,23 @@ async def call_bakong_api_by_md5(md5_hash: str) -> str:
         print(f"Error calling NBC Bakong API by MD5 {md5_hash}: {e}")
     return "PENDING"
 
-async def check_payment_and_update(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1) -> str:
+async def check_payment_and_update(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1, force_notify: bool = False) -> str:
     """Calls API and updates the bot UI if status changes from PENDING."""
-    if is_user_premium(telegram_id):
+    if not transaction_id:
+        if is_user_premium(telegram_id):
+            if force_notify:
+                await notify_payment_success(bot, telegram_id, days, message_id, force_notify=True)
+            return "SUCCESS"
+        return "PENDING"
+
+    if transaction_id in processed_payments_set:
+        await notify_payment_success(bot, telegram_id, days, message_id, txn_id=transaction_id, force_notify=force_notify)
         return "SUCCESS"
 
     lock = txn_locks.setdefault(transaction_id, asyncio.Lock())
     async with lock:
-        if is_user_premium(telegram_id):
+        if transaction_id in processed_payments_set:
+            await notify_payment_success(bot, telegram_id, days, message_id, txn_id=transaction_id, force_notify=force_notify)
             return "SUCCESS"
 
         is_md5 = len(transaction_id) == 32
@@ -1369,32 +1505,17 @@ async def check_payment_and_update(telegram_id: int, transaction_id: str, messag
                 status = await call_bakong_api(khqr_string, transaction_id)
                 
             if status == "SUCCESS":
+                is_fresh = mark_payment_processed(transaction_id, telegram_id, days)
+                if is_fresh:
+                    activate_user_premium(telegram_id, days=days)
                 delete_pending_payment(transaction_id)
+                if message_id:
+                    try:
+                        db_execute("DELETE FROM pending_payments WHERE telegram_id = ? AND message_id = ?", (telegram_id, message_id))
+                    except Exception:
+                        pass
                 active_payments.pop(telegram_id, None)
-                activate_user_premium(telegram_id, days=days)
-                try:
-                    if message_id:
-                        await bot.delete_message(chat_id=telegram_id, message_id=message_id)
-                except Exception as e:
-                    print(f"Failed to delete QR photo: {e}")
-                try:
-                    success_msg = (
-                        f"🎉 **ការទូទាត់ប្រាក់ជោគជ័យ!**\n\n"
-                        f"សូមអបអរសាទរ! គណនីរបស់អ្នកត្រូវបានដំឡើងជា **💎 Premium Member** រយៈពេល **{days} ថ្ងៃ** រួចរាល់ហើយ។\n\n"
-                        f"━━━━━━━━━━━━━━━━━━━━\n"
-                        f"🎬 **លោកអ្នកអាចចាប់ផ្តើមប្រើប្រាស់ Bot បានភ្លាមៗ៖**\n"
-                        f"១. ផ្ញើលីងវីដេអូ (Kuaishou, TikTok, Facebook...) ឬ File វីដេអូ MP4\n"
-                        f"២. ចុច **បង្កើត SRT ដោយស្វ័យប្រវត្តិ**\n"
-                        f"៣. ជ្រើសរើសសំឡេងដើម្បីបញ្ចូលសំឡេងជាភាសាខ្មែរភ្លាមៗ!\n"
-                        f"━━━━━━━━━━━━━━━━━━━━"
-                    )
-                    await bot.send_message(
-                        chat_id=telegram_id,
-                        text=success_msg,
-                        parse_mode="Markdown"
-                    )
-                except Exception as e:
-                    print(f"Failed to send success message: {e}")
+                await notify_payment_success(bot, telegram_id, days, message_id, txn_id=transaction_id, force_notify=force_notify)
         except Exception as general_err:
             print(f"General error in check_payment_and_update: {general_err}")
                 
@@ -1418,9 +1539,14 @@ async def payment_polling_task(telegram_id: int, transaction_id: str, message_id
                 except Exception:
                     pass
                 try:
+                    if transaction_id:
+                        delete_pending_payment(transaction_id)
+                except Exception:
+                    pass
+                try:
                     await bot.send_message(
                         chat_id=telegram_id,
-                        text="⏳ **ការទូទាត់ប្រាក់បានហួសកំណត់ (Expired)!**\n\nរយៈពេល ២០ នាទីសម្រាប់ការបង់ប្រាក់បានបញ្ចប់។ ប្រសិនបើចង់ទិញគម្រោង Premium ម្តងទៀត សូមប្រើប្រាស់ Command /start ឡើងវិញបាទ。",
+                        text="⏳ **ការទូទាត់ប្រាក់បានហួសកំណត់ (Expired)!**\n\nរយៈពេល ២០ នាទីសម្រាប់ការបង់ប្រាក់បានបញ្ចប់។ ប្រសិនបើចង់ទិញគម្រោង Premium ម្តងទៀត សូមប្រើប្រាស់ Command /start ឡើងវិញបាទ។",
                         parse_mode="Markdown"
                     )
                 except Exception as e:
@@ -1453,12 +1579,10 @@ async def payment_polling_task(telegram_id: int, transaction_id: str, message_id
     finally:
         if telegram_id in active_payments and active_payments[telegram_id].get("txn_id") == transaction_id:
             del active_payments[telegram_id]
-        if transaction_id:
-            delete_pending_payment(transaction_id)
 
 def start_payment_polling(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1):
     """Launches the payment polling job in the background."""
-    cancel_active_payment(telegram_id)
+    cancel_active_payment(telegram_id, delete_db=False)
     manual_event = asyncio.Event()
     task = asyncio.create_task(payment_polling_task(telegram_id, transaction_id, message_id, bot, days=days))
     active_payments[telegram_id] = {
@@ -1470,7 +1594,7 @@ def start_payment_polling(telegram_id: int, transaction_id: str, message_id: int
         "cancelled": False
     }
 
-def cancel_active_payment(telegram_id: int):
+def cancel_active_payment(telegram_id: int, delete_db: bool = True):
     """Cancels any background polling tasks for the user."""
     if telegram_id in active_payments:
         payment = active_payments[telegram_id]
@@ -1480,12 +1604,13 @@ def cancel_active_payment(telegram_id: int):
                     payment["task"].cancel()
                 except Exception:
                     pass
-            txn_id = payment.get("txn_id")
-            if txn_id:
-                try:
-                    delete_pending_payment(txn_id)
-                except Exception:
-                    pass
+            if delete_db:
+                txn_id = payment.get("txn_id")
+                if txn_id:
+                    try:
+                        delete_pending_payment(txn_id)
+                    except Exception:
+                        pass
         active_payments.pop(telegram_id, None)
 
 async def trigger_manual_check(telegram_id: int, transaction_id: str, message_id: int, bot, days: int = 1) -> bool:
@@ -3259,27 +3384,39 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     # Strictly allow ONLY Premium (paid) users to access the bot features
     if not is_prem:
-        if is_payment_keyword or is_receipt_upload:
-            # Check if user has any pending payment and try to verify immediately
-            try:
-                row = get_latest_pending_payment(user_id)
-                if row:
-                    p_md5 = row.get("md5") if isinstance(row, dict) else row[0]
-                    p_msg_id = row.get("message_id") if isinstance(row, dict) else row[1]
-                    p_days = row.get("days") if isinstance(row, dict) else row[2]
-                    status = await check_payment_and_update(user_id, p_md5, p_msg_id, context.bot, days=p_days)
-                    if status == "SUCCESS":
+        # Check if user has any pending payment and try to verify immediately regardless of message content
+        try:
+            row = get_latest_pending_payment(user_id)
+            if row:
+                p_md5 = row.get("md5") if isinstance(row, dict) else row[0]
+                p_msg_id = row.get("message_id") if isinstance(row, dict) else row[1]
+                p_days = row.get("days") if isinstance(row, dict) else row[2]
+                status = await check_payment_and_update(user_id, p_md5, p_msg_id, context.bot, days=p_days)
+                if status == "SUCCESS":
+                    is_prem = True
+                    # If the user just wrote a payment keyword or uploaded a receipt photo, we already sent the success menu, so stop here
+                    is_video_doc = bool(update.message.document and (
+                        (update.message.document.file_name or "").lower().endswith(('.mp4', '.mov', '.mkv', '.avi', '.srt')) or
+                        "video" in (update.message.document.mime_type or "").lower()
+                    ))
+                    has_url = bool(update.message.text and ("http://" in update.message.text or "https://" in update.message.text))
+                    if (is_payment_keyword or update.message.photo) and not has_url and not update.message.video and not is_video_doc:
                         return
-            except Exception as e:
-                print(f"Error auto-verifying on payment keyword: {e}")
-                
+        except Exception as e:
+            print(f"Error auto-verifying on incoming message: {e}")
+
+    if not is_prem:
+        if is_payment_keyword or is_receipt_upload:
             await update.message.reply_text(
                 "⚠️ **ប្រសិនបើលោកអ្នកបានផ្ទេរប្រាក់រួចរាល់ហើយ សូមប្រញាប់ចុចប៊ូតុង «✅ ផ្ទៀងផ្ទាត់ (Verify)» នៅខាងក្រោមរូបភាព QR កូដ ដែលលោកអ្នកទើបតែបង្កើតឡើង ដើម្បីឱ្យ Bot ដំណើរការបើកគម្រោងជូនបាទបង!**\n\n"
                 "*(ចំណាំ៖ ប្រសិនបើផ្ទាំង QR កូដនោះបានហួសកំណត់ ២០ នាទី ឬបាត់ពីផ្ទាំងឆាតហើយ សូមចុច Command /start ឡើងវិញដើម្បីបង្កើត QR ថ្មី រួចទើបចុច ផ្ទៀងផ្ទាត់ ជាមួយលេខប្រតិបត្តិការចាស់របស់លោកអ្នកបាទបង)*",
                 parse_mode="Markdown"
             )
         else:
-            keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
+            keyboard = [
+                [InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")],
+                [InlineKeyboardButton("🤖 Bot ទាញយកវីដេអូ", url="https://t.me/Downloadvideopro168_bot")]
+            ]
             reply_markup = InlineKeyboardMarkup(keyboard)
             await update.message.reply_text(
                 "⚠️ **សូមទិញគម្រោង Premium ដើម្បីប្រើប្រាស់មុខងារនេះ!**\n\n"
@@ -3751,6 +3888,18 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
     # Enforce premium check on video processing operations
     if data == "auto_generate_srt" or data.startswith("voice_pref:"):
         if not is_user_premium(user_id):
+            # Try to verify latest pending payment first in case payment just cleared
+            try:
+                row = get_latest_pending_payment(user_id)
+                if row:
+                    p_md5 = row.get("md5") if isinstance(row, dict) else row[0]
+                    p_msg_id = row.get("message_id") if isinstance(row, dict) else row[1]
+                    p_days = row.get("days") if isinstance(row, dict) else row[2]
+                    await check_payment_and_update(user_id, p_md5, p_msg_id, context.bot, days=p_days)
+            except Exception as e:
+                print(f"Error auto-verifying in callback: {e}")
+
+        if not is_user_premium(user_id):
             keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium", callback_data="buy_premium")]]
             reply_markup = InlineKeyboardMarkup(keyboard)
             await query.message.reply_text(
@@ -4069,7 +4218,9 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                     "amount": f"{price:.2f}",
                     "tran_id": txn_id,
                     "aba_data": PAYWAY_LINK,
-                    "webhook": "https://subtitle-movie-bot-pnok.onrender.com/webhook/payment"
+                    "webhook": "https://subtitle-movie-bot-pnok.onrender.com/webhook/payment",
+                    "user_id": str(user_id),
+                    "remark": str(user_id)
                 }
                 response = await session.post(
                     f"{JLA_PAYWAY_BASE_URL}/api/create-tran",
@@ -4225,21 +4376,32 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         except Exception:
             pass
 
-        # 2. Check payment directly
+        # 2. Check payment directly (Attempt 1)
         status = await check_payment_and_update(user_id, txn_id, query.message.message_id, context.bot, days=days)
         
+        # 3. If still pending, wait 1.5s and check again (Attempt 2 - catches just-cleared bank transfers)
         if status != "SUCCESS":
-            # If not yet verified, check if any other pending payment for this user exists
+            await asyncio.sleep(1.5)
+            status = await check_payment_and_update(user_id, txn_id, query.message.message_id, context.bot, days=days)
+
+        # 4. If still pending, check if any other pending payment for this user exists
+        if status != "SUCCESS":
             try:
-                other_rows = db_fetchall("SELECT md5 FROM pending_payments WHERE telegram_id = ? AND md5 != ?", (user_id, txn_id))
+                other_rows = db_fetchall("SELECT md5, days FROM pending_payments WHERE telegram_id = ? AND md5 != ?", (user_id, txn_id))
                 for row in other_rows:
                     other_md5 = row.get("md5") if isinstance(row, dict) else row[0]
-                    alt_status = await check_payment_and_update(user_id, other_md5, query.message.message_id, context.bot, days=days)
+                    other_days = row.get("days") if isinstance(row, dict) else (row[1] if len(row) > 1 else days)
+                    alt_status = await check_payment_and_update(user_id, other_md5, query.message.message_id, context.bot, days=other_days or days)
                     if alt_status == "SUCCESS":
                         status = "SUCCESS"
                         break
             except Exception as e:
                 print(f"Error checking alternate MD5s: {e}")
+
+        # 5. If user already became premium via webhook during this check, make sure QR is cleared and start menu is sent
+        if status != "SUCCESS" and is_user_premium(user_id):
+            status = "SUCCESS"
+            await notify_payment_success(context.bot, user_id, days, query.message.message_id, txn_id=txn_id, force_notify=True)
 
         if status == "SUCCESS":
             print(f"User {user_id} verified successfully via button click.")
@@ -4248,7 +4410,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 await query.message.reply_text(
                     "⏳ **មិនទាន់ទទួលបានប្រាក់ទូទាត់នៅឡើយទេបាទ!**\n\n"
                     "សូមពិនិត្យមើលក្នុងកម្មវិធីធនាគារ (ABA Mobile / Bakong) ថាតើលោកអ្នកបានផ្ទេរប្រាក់ជោគជ័យរួចរាល់ហើយឬនៅ។\n"
-                    "ប្រសិនបើទើបតែផ្ទេររួច សូមរង់ចាំ ៥-១០ វិនាទី រួចចុចប៊ូតុង **«✅ ផ្ទៀងផ្ទាត់ (Verify)»** ម្តងទៀតបាទ។",
+                    "ប្រសិនបើទើបតែផ្ទេររួច សូមរង់ចាំ ៥-១០ វិនាទី រួចចុចប៊ូតុង **«✅ ផ្ទៀងផ្ទាត់ (Verify)»** ម្តងទៀតបាទ (ឬប្រព័ន្ធនឹងបើកសិទ្ធិដោយស្វ័យប្រវត្តិ)។",
                     parse_mode="Markdown"
                 )
             except Exception:
@@ -4256,14 +4418,17 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
         return
 
     elif data == "cancel_payment":
-        cancel_active_payment(user_id)
+        cancel_active_payment(user_id, delete_db=True)
         try:
             await query.message.delete()
         except Exception as e:
             print(f"Failed to delete QR photo on cancel: {e}")
+        keyboard = [[InlineKeyboardButton("💎 ទិញគម្រោង Premium ម្តងទៀត", callback_data="buy_premium")]]
         await context.bot.send_message(
             chat_id=user_id,
-            text="❌ **ការទូទាត់ប្រាក់ត្រូវបានបោះបង់!**\n\nលោកអ្នកបានចុចបោះបង់ការបង់ប្រាក់នេះ។ ប្រសិនបើចង់បង់ប្រាក់ម្តងទៀត សូមប្រើប្រាស់ Command /start ឡើងវិញបាទ។"
+            text="❌ **ការទូទាត់ប្រាក់ត្រូវបានបោះបង់!**\n\nលោកអ្នកបានចុចបោះបង់ការបង់ប្រាក់នេះ។ ប្រសិនបើចង់បង់ប្រាក់ម្តងទៀត សូមចុចប៊ូតុងខាងក្រោម ឬប្រើប្រាស់ Command /start ឡើងវិញបាទ។",
+            reply_markup=InlineKeyboardMarkup(keyboard),
+            parse_mode="Markdown"
         )
         return
 
@@ -4709,6 +4874,17 @@ async def payment_webhook(request: Request):
                                 break
             
             if user_id:
+                # If message_id wasn't found via txn_ref, try latest pending payment for this user
+                if not message_id:
+                    try:
+                        latest_row = get_latest_pending_payment(user_id)
+                        if latest_row:
+                            message_id = latest_row.get("message_id") if isinstance(latest_row, dict) else latest_row[1]
+                            if not days:
+                                days = latest_row.get("days") if isinstance(latest_row, dict) else latest_row[2]
+                    except Exception:
+                        pass
+
                 # Clean amount (extract float, ignore currency symbols like USD)
                 amount_val = 0.0
                 if amount:
@@ -4729,26 +4905,23 @@ async def payment_webhook(request: Request):
                     else:
                         days = max(1, int(amount_val * 4))
                 
-                # Activate/Extend user premium in database
-                activate_user_premium(user_id, days)
+                # Activate/Extend user premium in database safely (idempotent)
+                txn_key = str(txn_ref) if txn_ref else f"wb_{user_id}_{int(time.time())}"
+                is_fresh = mark_payment_processed(txn_key, user_id, days)
+                if is_fresh:
+                    activate_user_premium(user_id, days)
                 
-                # Automatically delete the QR code message if message_id is known
-                if message_id and global_application:
+                # Clean up pending payments associated with this message
+                if message_id:
                     try:
-                        await global_application.bot.delete_message(chat_id=user_id, message_id=message_id)
-                        print(f"Deleted QR code message {message_id} for user {user_id}")
-                    except Exception as e:
-                        print(f"Failed to delete QR code message: {e}")
-                
-                # Notify the user on Telegram
+                        db_execute("DELETE FROM pending_payments WHERE telegram_id = ? AND message_id = ?", (user_id, message_id))
+                    except Exception:
+                        pass
+                active_payments.pop(user_id, None)
+
+                # Delete QR code message and send interactive Start Menu with instructions & bot buttons
                 if global_application:
-                    message_text = (
-                        "🎉 ពិនិត្យឃើញការទូទាត់ជោគជ័យ!\n"
-                        "ប្រព័ន្ធបានបើកសិទ្ធិ Premium ជូនលោកអ្នកដោយស្វ័យប្រវត្តហើយ។ "
-                        "សូមរីករាយប្រើប្រាស់មុខងារ Dubbing វីដេអូ!"
-                    )
-                    await global_application.bot.send_message(chat_id=user_id, text=message_text)
-                    print(f"Sent payment success message to User: {user_id}")
+                    await notify_payment_success(global_application.bot, user_id, days, message_id, txn_id=txn_key)
                 
                 return JSONResponse(status_code=200, content={"success": True, "message": "Premium subscription activated"})
         
