@@ -39,6 +39,8 @@ logger.setLevel(logging.INFO)
 file_handler = FileLogHandler()
 file_handler.setFormatter(logging.Formatter('%(asctime)s - %(name)s - %(levelname)s - %(message)s'))
 logger.addHandler(file_handler)
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 # Limit threads to optimize memory and prevent OOM crashes on Render's 512MB RAM limit
 os.environ["OMP_NUM_THREADS"] = "1"
@@ -859,9 +861,10 @@ def generate_khqr_string(account_id: str, name: str, city: str, amount: float, t
     """Generates the user's exact working static P2P KHQR payload string to guarantee 100% scan success."""
     return "00020101021115311974011600520446BONG1000231208129200016tola_chenda@bkrt5204599953031165802KH5911Tola Chenda6010Phnom Penh63040E3E"
 
-SUPABASE_DATABASE_URL = "postgresql://postgres:22331995Aaaaaa@db.wngtpltapihzsqdmxbq.supabase.co:5432/postgres"
+SUPABASE_DATABASE_URL = "postgresql://postgres.wngtbltapihzsrqdmxbq:22331995Aaaaaa@aws-0-eu-west-1.pooler.supabase.com:5432/postgres"
+SUPABASE_POOLER_URL = "postgresql://postgres.wngtbltapihzsrqdmxbq:22331995Aaaaaa@aws-0-eu-west-1.pooler.supabase.com:6543/postgres"
 DATABASE_URL = os.environ.get("DATABASE_URL")
-if not DATABASE_URL or "dpg-daviedm7bikc73e6gufg-a" in DATABASE_URL:
+if not DATABASE_URL or "dpg-daviedm7bikc73e6gufg-a" in DATABASE_URL or "wngtpltapihzsqdmxbq" in DATABASE_URL:
     DATABASE_URL = SUPABASE_DATABASE_URL
 
 if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
@@ -869,6 +872,17 @@ if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
 
 _pg_warned = False
 _active_db_url = None
+
+def is_cloud_db_connected() -> bool:
+    """Checks whether PostgreSQL Cloud DB is actively connected."""
+    if _active_db_url:
+        return True
+    try:
+        conn, is_pg = get_db_connection()
+        conn.close()
+        return is_pg
+    except Exception:
+        return False
 
 def get_db_connection():
     """Returns a connection object and a boolean (is_postgres)."""
@@ -879,10 +893,11 @@ def get_db_connection():
         candidate_urls = []
         if _active_db_url:
             candidate_urls.append(_active_db_url)
-        candidate_urls.append(DATABASE_URL)
-        direct_url = "postgresql://postgres:22331995Aaaaaa@db.wngtpltapihzsqdmxbq.supabase.co:5432/postgres"
-        if direct_url not in candidate_urls:
-            candidate_urls.append(direct_url)
+        if DATABASE_URL not in candidate_urls:
+            candidate_urls.append(DATABASE_URL)
+        for fallback_url in [SUPABASE_DATABASE_URL, SUPABASE_POOLER_URL]:
+            if fallback_url not in candidate_urls:
+                candidate_urls.append(fallback_url)
         if "@dpg-" in DATABASE_URL and not ".render.com" in DATABASE_URL:
             ext_url = DATABASE_URL
             if "/movie_bot_bot" in ext_url:
@@ -890,11 +905,11 @@ def get_db_connection():
                 candidate_urls.append(ext_url)
         for url in candidate_urls:
             try:
-                conn = psycopg2.connect(url, cursor_factory=RealDictCursor, connect_timeout=3)
+                conn = psycopg2.connect(url, cursor_factory=RealDictCursor, connect_timeout=8)
                 _active_db_url = url
                 return conn, True
-            except Exception:
-                pass
+            except Exception as pg_err:
+                print(f"Notice trying PostgreSQL host: {pg_err}")
         if not _pg_warned:
             print("PostgreSQL connection could not be established on candidate hosts. Using local SQLite + persistent JSON backup.")
             _pg_warned = True
@@ -4692,7 +4707,7 @@ def debug_db():
             if k:
                 d["custom_api_key"] = f"{k[:6]}...{k[-6:]}" if len(k) > 12 else "INVALID_OR_SHORT"
             user_list.append(d)
-        return {"users": user_list, "is_cloud_db": bool(DATABASE_URL)}
+        return {"users": user_list, "is_cloud_db": is_cloud_db_connected()}
     except Exception as e:
         return {"error": str(e)}
 
@@ -4704,7 +4719,7 @@ def inspect_user_endpoint(user_id: int):
         return {
             "user": user_row,
             "pending_payments": pending_rows,
-            "is_cloud_db": bool(DATABASE_URL)
+            "is_cloud_db": is_cloud_db_connected()
         }
     except Exception as e:
         return {"error": str(e)}
@@ -4715,7 +4730,7 @@ def activate_user_endpoint(user_id: int, days: int = 30):
         activate_user_premium(user_id, days)
         user = get_user(user_id)
         prem_until = user.get("premium_until", 0) if user else 0
-        return {"success": True, "user_id": user_id, "days": days, "premium_until": prem_until, "is_cloud_db": bool(DATABASE_URL)}
+        return {"success": True, "user_id": user_id, "days": days, "premium_until": prem_until, "is_cloud_db": is_cloud_db_connected()}
     except Exception as e:
         return {"error": str(e)}
 
