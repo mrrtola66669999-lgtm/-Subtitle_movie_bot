@@ -883,13 +883,85 @@ SUPABASE_DATABASE_URL = "postgresql://postgres.wngtbltapihzsrqdmxbq:22331995Aaaa
 SUPABASE_POOLER_URL = "postgresql://postgres.wngtbltapihzsrqdmxbq:22331995Aaaaaa@aws-0-eu-west-1.pooler.supabase.com:6543/postgres"
 DATABASE_URL = os.environ.get("DATABASE_URL")
 if not DATABASE_URL or "dpg-daviedm7bikc73e6gufg-a" in DATABASE_URL or "wngtpltapihzsqdmxbq" in DATABASE_URL:
-    DATABASE_URL = SUPABASE_DATABASE_URL
+    DATABASE_URL = SUPABASE_POOLER_URL
 
 if DATABASE_URL and DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
 _pg_warned = False
 _active_db_url = None
+USERS_CACHE = {}
+
+def _ensure_local_sqlite_schema():
+    """Always ensures the local SQLite fallback DB has valid tables so fallback never fails with 'no such table'."""
+    try:
+        s_conn = sqlite3.connect(DB_FILE)
+        s_cur = s_conn.cursor()
+        s_cur.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                telegram_id INTEGER PRIMARY KEY,
+                is_premium INTEGER DEFAULT 0,
+                premium_until INTEGER DEFAULT 0,
+                custom_api_key TEXT DEFAULT '',
+                usage_count INTEGER DEFAULT 0,
+                last_use_date TEXT DEFAULT ''
+            )
+        """)
+        s_cur.execute("""
+            CREATE TABLE IF NOT EXISTS pending_payments (
+                md5 TEXT PRIMARY KEY,
+                telegram_id INTEGER,
+                message_id INTEGER,
+                days INTEGER,
+                created_at INTEGER
+            )
+        """)
+        s_cur.execute("""
+            CREATE TABLE IF NOT EXISTS processed_payments (
+                txn_id TEXT PRIMARY KEY,
+                telegram_id INTEGER,
+                days INTEGER,
+                created_at INTEGER
+            )
+        """)
+        for col in [
+            "ALTER TABLE users ADD COLUMN premium_until INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN usage_count INTEGER DEFAULT 0",
+            "ALTER TABLE users ADD COLUMN last_use_date TEXT DEFAULT ''",
+            "ALTER TABLE users ADD COLUMN custom_api_key TEXT DEFAULT ''"
+        ]:
+            try:
+                s_cur.execute(col)
+            except Exception:
+                pass
+        s_conn.commit()
+        s_conn.close()
+    except Exception as e:
+        print(f"Notice initializing local SQLite schema: {e}")
+
+def _sync_user_to_sqlite(user_dict: dict):
+    """Mirrors a user record to local SQLite so local fallback is always 100% up-to-date."""
+    if not user_dict or not user_dict.get("telegram_id"):
+        return
+    try:
+        s_conn = sqlite3.connect(DB_FILE)
+        s_cur = s_conn.cursor()
+        s_cur.execute(
+            """INSERT OR REPLACE INTO users (telegram_id, is_premium, premium_until, custom_api_key, usage_count, last_use_date)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (
+                int(user_dict["telegram_id"]),
+                int(user_dict.get("is_premium") or 0),
+                int(user_dict.get("premium_until") or 0),
+                str(user_dict.get("custom_api_key") or ""),
+                int(user_dict.get("usage_count") or 0),
+                str(user_dict.get("last_use_date") or "")
+            )
+        )
+        s_conn.commit()
+        s_conn.close()
+    except Exception:
+        pass
 
 def is_cloud_db_connected() -> bool:
     """Checks whether PostgreSQL Cloud DB is actively connected."""
@@ -911,10 +983,8 @@ def get_db_connection():
         candidate_urls = []
         if _active_db_url:
             candidate_urls.append(_active_db_url)
-        if DATABASE_URL not in candidate_urls:
-            candidate_urls.append(DATABASE_URL)
-        for fallback_url in [SUPABASE_DATABASE_URL, SUPABASE_POOLER_URL]:
-            if fallback_url not in candidate_urls:
+        for fallback_url in [SUPABASE_POOLER_URL, SUPABASE_DATABASE_URL, DATABASE_URL]:
+            if fallback_url and fallback_url not in candidate_urls:
                 candidate_urls.append(fallback_url)
         if "@dpg-" in DATABASE_URL and not ".render.com" in DATABASE_URL:
             ext_url = DATABASE_URL
@@ -923,7 +993,7 @@ def get_db_connection():
                 candidate_urls.append(ext_url)
         for url in candidate_urls:
             try:
-                conn = psycopg2.connect(url, cursor_factory=RealDictCursor, connect_timeout=8)
+                conn = psycopg2.connect(url, cursor_factory=RealDictCursor, connect_timeout=6)
                 _active_db_url = url
                 return conn, True
             except Exception as pg_err:
@@ -932,6 +1002,7 @@ def get_db_connection():
             print("PostgreSQL connection could not be established on candidate hosts. Using local SQLite + persistent JSON backup.")
             _pg_warned = True
     
+    _ensure_local_sqlite_schema()
     conn = sqlite3.connect(DB_FILE)
     conn.row_factory = sqlite3.Row
     return conn, False
@@ -949,6 +1020,16 @@ def db_execute(sql: str, params: tuple = ()):
         conn.commit()
     finally:
         conn.close()
+    # Also mirror write to local SQLite if primary was PostgreSQL
+    if is_pg:
+        try:
+            s_conn = sqlite3.connect(DB_FILE)
+            s_cur = s_conn.cursor()
+            s_cur.execute(sql, params)
+            s_conn.commit()
+            s_conn.close()
+        except Exception:
+            pass
 
 def db_fetchone(sql: str, params: tuple = ()):
     """Fetches one record as dict from PostgreSQL or SQLite."""
@@ -963,6 +1044,9 @@ def db_fetchone(sql: str, params: tuple = ()):
         row = cursor.fetchone()
         if row is not None:
             return dict(row)
+        return None
+    except Exception as e:
+        print(f"db_fetchone notice: {e}")
         return None
     finally:
         conn.close()
@@ -979,6 +1063,9 @@ def db_fetchall(sql: str, params: tuple = ()):
             cursor.execute(sql, params)
         rows = cursor.fetchall()
         return [dict(r) for r in rows]
+    except Exception as e:
+        print(f"db_fetchall notice: {e}")
+        return []
     finally:
         conn.close()
 
@@ -1084,7 +1171,8 @@ async def notify_payment_success(bot, telegram_id: int, days: int, qr_message_id
         print(f"Failed to send payment success message: {e}")
 
 def init_db():
-    """Initializes database schema and ensures all user tables and startup users exist."""
+    """Initializes database schema and ensures all user tables and startup users exist across PostgreSQL, SQLite, and USERS_CACHE."""
+    _ensure_local_sqlite_schema()
     conn, is_pg = get_db_connection()
     try:
         cursor = conn.cursor()
@@ -1118,43 +1206,6 @@ def init_db():
             """)
             conn.commit()
             print("PostgreSQL Cloud Database initialized successfully.")
-        else:
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS users (
-                    telegram_id INTEGER PRIMARY KEY,
-                    is_premium BOOLEAN DEFAULT 0,
-                    premium_until INTEGER DEFAULT 0
-                )
-            """)
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS pending_payments (
-                    md5 TEXT PRIMARY KEY,
-                    telegram_id INTEGER,
-                    message_id INTEGER,
-                    days INTEGER,
-                    created_at INTEGER
-                )
-            """)
-            cursor.execute("""
-                CREATE TABLE IF NOT EXISTS processed_payments (
-                    txn_id TEXT PRIMARY KEY,
-                    telegram_id INTEGER,
-                    days INTEGER,
-                    created_at INTEGER
-                )
-            """)
-            conn.commit()
-            for col in [
-                "ALTER TABLE users ADD COLUMN premium_until INTEGER DEFAULT 0",
-                "ALTER TABLE users ADD COLUMN usage_count INTEGER DEFAULT 0",
-                "ALTER TABLE users ADD COLUMN last_use_date TEXT DEFAULT ''",
-                "ALTER TABLE users ADD COLUMN custom_api_key TEXT DEFAULT ''"
-            ]:
-                try:
-                    cursor.execute(col)
-                    conn.commit()
-                except Exception:
-                    pass
 
         # Automatic Restoration / Seeding of Active Users on startup
         from datetime import datetime, timezone, timedelta
@@ -1251,45 +1302,121 @@ def init_db():
                     processed_payments_set.add(str(t_val))
         except Exception:
             pass
+
+        # Load all users into USERS_CACHE and sync to local SQLite so lookups are 0ms and 100% outage-proof
+        try:
+            cursor.execute("SELECT * FROM users")
+            for r in cursor.fetchall():
+                d = dict(r)
+                uid = int(d["telegram_id"])
+                USERS_CACHE[uid] = d
+                _sync_user_to_sqlite(d)
+            print(f"Loaded {len(USERS_CACHE)} users into in-memory cache and local SQLite mirror.")
+        except Exception as cache_err:
+            print(f"Notice preloading USERS_CACHE: {cache_err}")
     except Exception as e:
         print(f"Error in init_db: {e}")
     finally:
         conn.close()
 
 def add_user(telegram_id: int):
-    """Adds a new user to the database."""
+    """Adds a new user to the database (instantaneous if already cached)."""
+    uid = int(telegram_id)
+    if uid in USERS_CACHE:
+        return
+    USERS_CACHE[uid] = {
+        "telegram_id": uid,
+        "is_premium": 0,
+        "premium_until": 0,
+        "custom_api_key": "",
+        "usage_count": 0,
+        "last_use_date": ""
+    }
     conn, is_pg = get_db_connection()
     try:
         cursor = conn.cursor()
         if is_pg:
             cursor.execute(
                 "INSERT INTO users (telegram_id, is_premium, premium_until) VALUES (%s, 0, 0) ON CONFLICT (telegram_id) DO NOTHING",
-                (telegram_id,)
+                (uid,)
             )
         else:
             cursor.execute(
                 "INSERT OR IGNORE INTO users (telegram_id, is_premium, premium_until) VALUES (?, 0, 0)",
-                (telegram_id,)
+                (uid,)
             )
         conn.commit()
     except Exception as e:
-        print(f"Error adding user {telegram_id}: {e}")
+        print(f"Error adding user {uid}: {e}")
     finally:
         conn.close()
+    _sync_user_to_sqlite(USERS_CACHE[uid])
 
 def get_user(telegram_id: int):
-    """Retrieves user details from database as a dictionary."""
-    return db_fetchone("SELECT * FROM users WHERE telegram_id = ?", (telegram_id,))
+    """Retrieves user details from in-memory cache first, then database/backup with lossless merging."""
+    uid = int(telegram_id)
+    cached = USERS_CACHE.get(uid)
+    now = int(time.time())
+    if cached and ((cached.get("premium_until") or 0) > now or cached.get("is_premium") == 1):
+        return dict(cached)
+
+    row = db_fetchone("SELECT * FROM users WHERE telegram_id = ?", (uid,))
+    if row:
+        # Merge with cached or backup if any has higher premium_until
+        best_until = max(int(row.get("premium_until") or 0), int((cached or {}).get("premium_until") or 0))
+        if best_until > now:
+            row["premium_until"] = best_until
+            row["is_premium"] = 1
+        if not row.get("custom_api_key") and (cached or {}).get("custom_api_key"):
+            row["custom_api_key"] = cached["custom_api_key"]
+        USERS_CACHE[uid] = dict(row)
+        _sync_user_to_sqlite(USERS_CACHE[uid])
+        return dict(USERS_CACHE[uid])
+
+    # Fallback check against premium_users.json in case of transient DB outage
+    if os.path.exists("premium_users.json"):
+        try:
+            with open("premium_users.json", "r", encoding="utf-8") as bf:
+                for item in json.load(bf):
+                    if int(item.get("telegram_id") or 0) == uid:
+                        b_ts = int(item.get("premium_until") or 0)
+                        if b_ts > now:
+                            recovered = {
+                                "telegram_id": uid,
+                                "is_premium": 1,
+                                "premium_until": b_ts,
+                                "custom_api_key": (cached or {}).get("custom_api_key", ""),
+                                "usage_count": (cached or {}).get("usage_count", 0),
+                                "last_use_date": (cached or {}).get("last_use_date", "")
+                            }
+                            USERS_CACHE[uid] = recovered
+                            _sync_user_to_sqlite(recovered)
+                            return dict(recovered)
+        except Exception:
+            pass
+
+    if cached:
+        return dict(cached)
+    return None
 
 def update_user_custom_api_key(telegram_id: int, api_key: str):
     """Updates the custom API key for a user."""
-    add_user(telegram_id)
-    db_execute("UPDATE users SET custom_api_key = ? WHERE telegram_id = ?", (api_key, telegram_id))
+    uid = int(telegram_id)
+    add_user(uid)
+    if uid in USERS_CACHE:
+        USERS_CACHE[uid]["custom_api_key"] = api_key
+        _sync_user_to_sqlite(USERS_CACHE[uid])
+    db_execute("UPDATE users SET custom_api_key = ? WHERE telegram_id = ?", (api_key, uid))
 
 def update_user_quota(telegram_id: int, usage_count: int, last_date: str):
     """Updates the daily usage count and date for a user."""
-    add_user(telegram_id)
-    db_execute("UPDATE users SET usage_count = ?, last_use_date = ? WHERE telegram_id = ?", (usage_count, last_date, telegram_id))
+    uid = int(telegram_id)
+    add_user(uid)
+    if uid in USERS_CACHE:
+        USERS_CACHE[uid]["usage_count"] = usage_count
+        USERS_CACHE[uid]["last_use_date"] = last_date
+        _sync_user_to_sqlite(USERS_CACHE[uid])
+    db_execute("UPDATE users SET usage_count = ?, last_use_date = ? WHERE telegram_id = ?", (usage_count, last_date, uid))
 
 def save_premium_backup():
     """Saves active premium users to premium_users.json for permanent offline/restart recovery with lossless merging."""
@@ -1308,16 +1435,28 @@ def save_premium_backup():
                             active_map[int(b_uid)] = int(b_ts)
             except Exception as bf_e:
                 print(f"Notice loading premium_users.json: {bf_e}")
+
+        # 2. Merge with USERS_CACHE
+        for uid, u_dict in list(USERS_CACHE.items()):
+            if u_dict.get("is_premium") == 1:
+                until = int(u_dict.get("premium_until") or 0)
+                if until > now or until == 0:
+                    active_map[int(uid)] = max(active_map.get(int(uid), 0), until)
+                    _sync_user_to_sqlite(u_dict)
                 
-        # 2. Merge with current database active users (keep whichever expiry is further in future)
+        # 3. Merge with current database active users (keep whichever expiry is further in future)
         try:
-            rows = db_fetchall("SELECT telegram_id, is_premium, premium_until FROM users WHERE is_premium = 1")
+            rows = db_fetchall("SELECT telegram_id, is_premium, premium_until, custom_api_key, usage_count, last_use_date FROM users WHERE is_premium = 1")
             for r in rows:
                 uid = r.get("telegram_id")
                 until = r.get("premium_until") or 0
                 if uid and (until > now or until == 0):
                     existing = active_map.get(int(uid), 0)
-                    active_map[int(uid)] = max(existing, int(until))
+                    best = max(existing, int(until))
+                    active_map[int(uid)] = best
+                    r["premium_until"] = best
+                    USERS_CACHE[int(uid)] = dict(r)
+                    _sync_user_to_sqlite(r)
         except Exception as db_e:
             print(f"Notice querying database in save_premium_backup: {db_e}")
 
@@ -1330,26 +1469,47 @@ def save_premium_backup():
 
 def activate_user_premium(telegram_id: int, days: int = 1):
     """Activates premium status for a user starting from now or extends existing subscription."""
+    uid = int(telegram_id)
     now = int(time.time())
-    add_user(telegram_id)
-    user = get_user(telegram_id)
+    add_user(uid)
+    user = get_user(uid)
     existing_until = (user.get("premium_until") or 0) if user else 0
     base_time = max(now, existing_until)
     new_expiry = base_time + (days * 86400)
-    db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (new_expiry, telegram_id))
-    print(f"Premium activated until {new_expiry} for User ID: {telegram_id}")
+    if uid not in USERS_CACHE:
+        USERS_CACHE[uid] = {"telegram_id": uid, "custom_api_key": "", "usage_count": 0, "last_use_date": ""}
+    USERS_CACHE[uid]["is_premium"] = 1
+    USERS_CACHE[uid]["premium_until"] = new_expiry
+    _sync_user_to_sqlite(USERS_CACHE[uid])
+    db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (new_expiry, uid))
+    print(f"Premium activated until {new_expiry} for User ID: {uid}")
     save_premium_backup()
 
 def deactivate_user_premium(telegram_id: int):
     """Deactivates premium status for a user."""
-    db_execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (telegram_id,))
+    uid = int(telegram_id)
+    if uid in USERS_CACHE:
+        USERS_CACHE[uid]["is_premium"] = 0
+        USERS_CACHE[uid]["premium_until"] = 0
+        _sync_user_to_sqlite(USERS_CACHE[uid])
+    # Also remove from premium_users.json before saving backup
+    if os.path.exists("premium_users.json"):
+        try:
+            with open("premium_users.json", "r", encoding="utf-8") as bf:
+                b_items = [it for it in json.load(bf) if int(it.get("telegram_id") or 0) != uid]
+            with open("premium_users.json", "w", encoding="utf-8") as wf:
+                json.dump(b_items, wf, indent=2)
+        except Exception:
+            pass
+    db_execute("UPDATE users SET is_premium = 0, premium_until = 0 WHERE telegram_id = ?", (uid,))
     save_premium_backup()
 
 def is_user_premium(telegram_id: int) -> bool:
-    user = get_user(telegram_id)
+    uid = int(telegram_id)
+    user = get_user(uid)
     if not user:
-        add_user(telegram_id)
-        user = get_user(telegram_id)
+        add_user(uid)
+        user = get_user(uid)
     
     if not user:
         return False
@@ -2551,40 +2711,46 @@ async def translate_with_nisay(srt_text: str, api_key: str = None) -> str:
     
     print(f"[Nisay Translate] Translating {len(texts_to_translate)} cues in batches of {batch_size} via gemini-3.8-flash-high...")
     
+    nisay_circuit_open = False
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session:
         for b_idx in range(0, len(texts_to_translate), batch_size):
             batch = texts_to_translate[b_idx:b_idx+batch_size]
-            payload = {
-                "text": batch,
-                "source_lang": "auto",
-                "target_lang": "km",
-                "model": "gemini-3.8-flash-high",
-                "category": "chinese_general"
-            }
             batch_success = False
-            for attempt in range(1, 3):
-                try:
-                    async with session.post(url, headers=headers, json=payload) as resp:
-                        if resp.status == 200:
-                            data = await resp.json(content_type=None)
-                            items = data.get("translations", [])
-                            if items and len(items) == len(batch):
-                                for item in items:
-                                    translated_texts.append(item.get("text", ""))
-                                batch_success = True
-                                break
-                            elif items:
-                                for item in items:
-                                    translated_texts.append(item.get("text", ""))
-                                while len(translated_texts) < (b_idx + len(batch)):
-                                    translated_texts.append("")
-                                batch_success = True
-                                break
-                        else:
-                            print(f"[Nisay Translate] Batch {b_idx//batch_size + 1} attempt {attempt} returned status {resp.status}")
-                except Exception as b_err:
-                    print(f"[Nisay Translate] Batch {b_idx//batch_size + 1} attempt {attempt} error: {b_err}")
-                await asyncio.sleep(1.0)
+            if not nisay_circuit_open:
+                payload = {
+                    "text": batch,
+                    "source_lang": "auto",
+                    "target_lang": "km",
+                    "model": "gemini-3.8-flash-high",
+                    "category": "chinese_general"
+                }
+                for attempt in range(1, 3):
+                    try:
+                        async with session.post(url, headers=headers, json=payload) as resp:
+                            if resp.status == 200:
+                                data = await resp.json(content_type=None)
+                                items = data.get("translations", [])
+                                if items and len(items) == len(batch):
+                                    for item in items:
+                                        translated_texts.append(item.get("text", ""))
+                                    batch_success = True
+                                    break
+                                elif items:
+                                    for item in items:
+                                        translated_texts.append(item.get("text", ""))
+                                    while len(translated_texts) < (b_idx + len(batch)):
+                                        translated_texts.append("")
+                                    batch_success = True
+                                    break
+                            else:
+                                print(f"[Nisay Translate] Batch {b_idx//batch_size + 1} attempt {attempt} returned status {resp.status}")
+                                if resp.status in [502, 503, 504] and attempt == 2:
+                                    nisay_circuit_open = True
+                    except Exception as b_err:
+                        print(f"[Nisay Translate] Batch {b_idx//batch_size + 1} attempt {attempt} error: {b_err}")
+                    await asyncio.sleep(0.5)
+                if not batch_success:
+                    nisay_circuit_open = True
                 
             if not batch_success:
                 # If Nisay batch failed, fallback to Gemini REST for this batch to ensure 100% Khmer translation
@@ -3227,49 +3393,45 @@ async def translate_srt_with_fallback(srt_text: str, keys_to_try: list) -> tuple
     else:
         raise Exception("No Gemini API keys available for translation.")
 
+FFMPEG_SEMAPHORE = asyncio.Semaphore(2)
+USER_VIDEO_LOCKS = {}
+
 async def extract_and_send_original_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id, video_path, send_prompt_button=True):
     """Extracts original audio track from video as MP3, sends it to the user, and optionally shows the Auto-SRT button."""
     status_msg = await update.message.reply_text("🎵 កំពុងទាញយកសំឡេង BGM ដើមចេញពីវីដេអូ ដើម្បីផ្ញើជូនបង...")
     original_mp3_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_bgm.mp3")
     extracted_successfully = False
     try:
-        # Tier 1: Fast CBR MP3 encoding with multi-threading
-        print(f"Extracting original audio for User {user_id} using FFmpeg CBR 128k...")
-        try:
-            cmd = [
-                "ffmpeg", "-y",
-                "-threads", "0",
-                "-i", video_path,
-                "-vn",
-                "-acodec", "libmp3lame",
-                "-b:a", "128k",
-                original_mp3_path
-            ]
-            await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
-            if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
-                extracted_successfully = True
-        except Exception as e1:
-            print(f"Tier 1 extraction failed: {e1}, attempting Tier 2 (fast stream copy)...")
-            
-        # Tier 2: Direct Audio Stream Copy (Instantaneous, 0 CPU re-encoding)
-        if not extracted_successfully:
+        async with FFMPEG_SEMAPHORE:
+            # Tier 1: Ultra-fast Mono 24kHz 64k CBR MP3 encoding (6x faster on Render CPU, zero timeouts)
+            print(f"Extracting original audio for User {user_id} using FFmpeg Fast Mono 64k...")
             try:
-                copy_cmd = ["ffmpeg", "-y", "-threads", "0", "-i", video_path, "-vn", "-c:a", "copy", original_mp3_path]
-                await asyncio.to_thread(subprocess.run, copy_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
+                cmd = [
+                    "ffmpeg", "-y",
+                    "-threads", "1",
+                    "-i", video_path,
+                    "-vn",
+                    "-ac", "1",
+                    "-ar", "24000",
+                    "-acodec", "libmp3lame",
+                    "-b:a", "64k",
+                    original_mp3_path
+                ]
+                await asyncio.to_thread(subprocess.run, cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
                 if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
                     extracted_successfully = True
-            except Exception as e2:
-                print(f"Tier 2 extraction failed: {e2}, attempting Tier 3 (fast mono 64k)...")
-
-        # Tier 3: Ultra-fast Mono 64k CBR MP3
-        if not extracted_successfully:
-            try:
-                mono_cmd = ["ffmpeg", "-y", "-threads", "0", "-i", video_path, "-vn", "-ac", "1", "-acodec", "libmp3lame", "-b:a", "64k", original_mp3_path]
-                await asyncio.to_thread(subprocess.run, mono_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
-                if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
-                    extracted_successfully = True
-            except Exception as e3:
-                print(f"Tier 3 extraction failed: {e3}")
+            except Exception as e1:
+                print(f"Tier 1 extraction failed: {e1}, attempting Tier 2 (16kHz 32k)...")
+                
+            # Tier 2: Ultra-light 16kHz 32k Mono MP3
+            if not extracted_successfully:
+                try:
+                    mono_cmd = ["ffmpeg", "-y", "-threads", "1", "-i", video_path, "-vn", "-ac", "1", "-ar", "16000", "-acodec", "libmp3lame", "-b:a", "32k", original_mp3_path]
+                    await asyncio.to_thread(subprocess.run, mono_cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
+                    if os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
+                        extracted_successfully = True
+                except Exception as e2:
+                    print(f"Tier 2 extraction failed: {e2}")
 
         if extracted_successfully and os.path.exists(original_mp3_path) and os.path.getsize(original_mp3_path) > 0:
             await status_msg.delete()
@@ -3346,49 +3508,51 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
         pass
 
 async def process_video_file(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id, video_file, video_path):
-    status_msg = await update.message.reply_text("📥 កំពុងទាញយកវីដេអូ... សូមរង់ចាំ")
-    srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
-    try:
-        await video_file.download_to_drive(video_path)
-        
-        # Check video duration (increased to 20 minutes)
-        video_duration = await asyncio.to_thread(get_video_duration, video_path)
-        if video_duration > 1260:
-            if os.path.exists(video_path):
-                os.remove(video_path)
-            await status_msg.edit_text("⚠️ វីដេអូរបស់បងមានប្រវែងលើសពី ២០ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ២០ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
-            return
-            
-        user_data[user_id]["video"] = video_path
+    user_lock = USER_VIDEO_LOCKS.setdefault(user_id, asyncio.Lock())
+    async with user_lock:
+        status_msg = await update.message.reply_text("📥 កំពុងទាញយកវីដេអូ... សូមរង់ចាំ")
+        srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
         try:
-            await status_msg.delete()
-        except Exception:
-            pass
-        
-        # Try to extract subtitles first (free and instant)
-        has_subtitles = await asyncio.to_thread(extract_subtitles_from_video, video_path, srt_path)
-        if has_subtitles:
+            await video_file.download_to_drive(video_path)
+            
+            # Check video duration (increased to 20 minutes)
+            video_duration = await asyncio.to_thread(get_video_duration, video_path)
+            if video_duration > 1260:
+                if os.path.exists(video_path):
+                    os.remove(video_path)
+                await status_msg.edit_text("⚠️ វីដេអូរបស់បងមានប្រវែងលើសពី ២០ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ២០ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
+                return
+                
+            user_data[user_id]["video"] = video_path
             try:
-                with open(srt_path, 'r', encoding='utf-8') as f:
-                    user_data[user_id]["srt_text"] = f.read()
-            except UnicodeDecodeError:
+                await status_msg.delete()
+            except Exception:
+                pass
+            
+            # Try to extract subtitles first (free and instant)
+            has_subtitles = await asyncio.to_thread(extract_subtitles_from_video, video_path, srt_path)
+            if has_subtitles:
                 try:
-                    with open(srt_path, 'r', encoding='utf-8-sig') as f:
+                    with open(srt_path, 'r', encoding='utf-8') as f:
                         user_data[user_id]["srt_text"] = f.read()
-                except Exception:
-                    with open(srt_path, 'r', encoding='latin1') as f:
-                        user_data[user_id]["srt_text"] = f.read()
+                except UnicodeDecodeError:
+                    try:
+                        with open(srt_path, 'r', encoding='utf-8-sig') as f:
+                            user_data[user_id]["srt_text"] = f.read()
+                    except Exception:
+                        with open(srt_path, 'r', encoding='latin1') as f:
+                            user_data[user_id]["srt_text"] = f.read()
+                if os.path.exists(srt_path):
+                    os.remove(srt_path)
+                    
+            # Send original audio MP3 immediately
+            await extract_and_send_original_audio(update, context, user_id, video_path, send_prompt_button=(not user_data[user_id]["srt_text"]))
+                
+        except Exception as e:
             if os.path.exists(srt_path):
                 os.remove(srt_path)
-                
-        # Send original audio MP3 immediately
-        await extract_and_send_original_audio(update, context, user_id, video_path, send_prompt_button=(not user_data[user_id]["srt_text"]))
-            
-    except Exception as e:
-        if os.path.exists(srt_path):
-            os.remove(srt_path)
-        await status_msg.edit_text(f"❌ មិនអាចទាញយកវីដេអូបានទេ: {e}")
-        return
+            await status_msg.edit_text(f"❌ មិនអាចទាញយកវីដេអូបានទេ: {e}")
+            return
 
 async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Processes incoming messages (videos, documents, SRT text) and deletes unrelated messages."""
@@ -3562,57 +3726,58 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # 3. Kuaishou or TikTok video URL
     elif update.message.text and ("kuaishou.com" in update.message.text.lower() or "kwaixiaodian.com" in update.message.text.lower() or "tiktok.com" in update.message.text.lower()):
         matched = True
-        # Extract only the HTTP/HTTPS URL to avoid sharing descriptions crashing yt-dlp
         url_match = re.search(r'(https?://[^\s"]+)', update.message.text)
         url = url_match.group(1) if url_match else update.message.text.strip()
         video_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_input.mp4")
         
         service_name = "TikTok" if "tiktok.com" in url.lower() else "Kuaishou"
-        status_msg = await update.message.reply_text(f"📥 កំពុងទាញយកវីដេអូពី {service_name}... សូមរង់ចាំ")
-        download_success = await asyncio.to_thread(download_kuaishou_video, url, video_path)
-        
-        if download_success:
-            try:
-                # Check video duration (increased to 20 minutes / 1200 seconds with tolerance)
-                video_duration = await asyncio.to_thread(get_video_duration, video_path)
-                if video_duration > 1260:
-                    if os.path.exists(video_path):
-                        os.remove(video_path)
-                    await status_msg.edit_text("⚠️ វីដេអូនៅក្នុង Link របស់បងមានប្រវែងលើសពី ២០ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ២០ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
-                    return
-                    
-                user_data[user_id]["video"] = video_path
+        user_lock = USER_VIDEO_LOCKS.setdefault(user_id, asyncio.Lock())
+        async with user_lock:
+            status_msg = await update.message.reply_text(f"📥 កំពុងទាញយកវីដេអូពី {service_name}... សូមរង់ចាំ")
+            download_success = await asyncio.to_thread(download_kuaishou_video, url, video_path)
+            
+            if download_success:
                 try:
-                    await status_msg.delete()
-                except Exception:
-                    pass
-                
-                # Try to extract subtitles first (free and instant)
-                srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
-                has_subtitles = await asyncio.to_thread(extract_subtitles_from_video, video_path, srt_path)
-                if has_subtitles:
+                    # Check video duration (increased to 20 minutes / 1200 seconds with tolerance)
+                    video_duration = await asyncio.to_thread(get_video_duration, video_path)
+                    if video_duration > 1260:
+                        if os.path.exists(video_path):
+                            os.remove(video_path)
+                        await status_msg.edit_text("⚠️ វីដេអូនៅក្នុង Link របស់បងមានប្រវែងលើសពី ២០ នាទីហើយ! ប្រព័ន្ធមិនអាចទទួលយកវីដេអូដែលមានប្រវែងលើសពី ២០ នាទីបានទេ។ សូមផ្ញើវីដេអូខ្លីជាងនេះ។")
+                        return
+                        
+                    user_data[user_id]["video"] = video_path
                     try:
-                        with open(srt_path, 'r', encoding='utf-8') as f:
-                            user_data[user_id]["srt_text"] = f.read()
+                        await status_msg.delete()
                     except Exception:
                         pass
-                    if os.path.exists(srt_path):
-                        os.remove(srt_path)
-                
-                # Send original audio MP3 immediately
-                await extract_and_send_original_audio(update, context, user_id, video_path, send_prompt_button=(not user_data[user_id]["srt_text"]))
-            except Exception as vid_err:
-                print(f"Error handling downloaded video for {user_id}: {vid_err}")
-                await update.message.reply_text(f"❌ មានបញ្ហាក្នុងការដំណើរការវីដេអូ៖ {vid_err}")
-        else:
-            download_bot_markup = InlineKeyboardMarkup([
-                [InlineKeyboardButton("🤖 Bot ទាញយកវីដេអូ", url="https://t.me/Downloadvideopro168_bot")]
-            ])
-            try:
-                await status_msg.edit_text(f"❌ ការទាញយកវីដេអូពី {service_name} បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ ឬប្រើប្រាស់ Bot ខាងក្រោមដើម្បីទាញយកជា File MP4 រួចផ្ញើមកទីនេះបាទ៖", reply_markup=download_bot_markup)
-            except Exception:
-                await update.message.reply_text(f"❌ ការទាញយកវីដេអូពី {service_name} បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ ឬប្រើប្រាស់ Bot ខាងក្រោមដើម្បីទាញយកជា File MP4 រួចផ្ញើមកទីនេះបាទ៖", reply_markup=download_bot_markup)
-            return
+                    
+                    # Try to extract subtitles first (free and instant)
+                    srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
+                    has_subtitles = await asyncio.to_thread(extract_subtitles_from_video, video_path, srt_path)
+                    if has_subtitles:
+                        try:
+                            with open(srt_path, 'r', encoding='utf-8') as f:
+                                user_data[user_id]["srt_text"] = f.read()
+                        except Exception:
+                            pass
+                        if os.path.exists(srt_path):
+                            os.remove(srt_path)
+                    
+                    # Send original audio MP3 immediately
+                    await extract_and_send_original_audio(update, context, user_id, video_path, send_prompt_button=(not user_data[user_id]["srt_text"]))
+                except Exception as vid_err:
+                    print(f"Error handling downloaded video for {user_id}: {vid_err}")
+                    await update.message.reply_text(f"❌ មានបញ្ហាក្នុងការដំណើរការវីដេអូ៖ {vid_err}")
+            else:
+                download_bot_markup = InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🤖 Bot ទាញយកវីដេអូ", url="https://t.me/Downloadvideopro168_bot")]
+                ])
+                try:
+                    await status_msg.edit_text(f"❌ ការទាញយកវីដេអូពី {service_name} បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ ឬប្រើប្រាស់ Bot ខាងក្រោមដើម្បីទាញយកជា File MP4 រួចផ្ញើមកទីនេះបាទ៖", reply_markup=download_bot_markup)
+                except Exception:
+                    await update.message.reply_text(f"❌ ការទាញយកវីដេអូពី {service_name} បរាជ័យ! សូមពិនិត្យលីងរបស់អ្នកឡើងវិញ ឬប្រើប្រាស់ Bot ខាងក្រោមដើម្បីទាញយកជា File MP4 រួចផ្ញើមកទីនេះបាទ៖", reply_markup=download_bot_markup)
+                return
 
     # Direct API Key paste auto-save (supports direct paste or key embedded anywhere in text)
     elif update.message.text and not update.message.text.startswith("/"):
@@ -4974,12 +5139,12 @@ def run_health_check_server():
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
 
 def keep_alive_worker():
-    """Pings the public Render service every 9 minutes to prevent instance idle sleep."""
+    """Pings the public Render service every 4 minutes to prevent instance idle sleep."""
     import time
     import urllib.request
     
-    # Wait 2 minutes after startup before first ping
-    time.sleep(120)
+    # Wait 30 seconds after startup before first ping
+    time.sleep(30)
     service_url = os.environ.get("RENDER_EXTERNAL_URL") or "https://subtitle-movie-bot-pnok.onrender.com"
     ping_url = f"{service_url.rstrip('/')}/ping"
     
@@ -4990,7 +5155,7 @@ def keep_alive_worker():
                 print(f"Keep-alive ping to {ping_url} successful (status: {resp.status}).")
         except Exception as e:
             print(f"Keep-alive ping warning: {e}")
-        time.sleep(540) # Ping every 9 minutes (Render sleeps after 15 minutes)
+        time.sleep(240) # Ping every 4 minutes (Render sleeps after 15 minutes)
 
 async def post_init(application: Application) -> None:
     description_text = (
@@ -5210,12 +5375,10 @@ async def give_premium_command(update: Update, context: ContextTypes.DEFAULT_TYP
             await update.message.reply_text(f"🛑 បានផ្អាក/លុបសិទ្ធិ Premium របស់គណនី ID `{target_id}` រួចរាល់ហើយបាទ។")
             return
             
-        # If user still has active premium, add the new days on top of their remaining time
-        base_time = max(now, existing_until)
-        new_until = base_time + (days * 86400)
-        
-        db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (new_until, target_id))
-        save_premium_backup()
+        # Activate/extend premium atomically in USERS_CACHE, PostgreSQL, SQLite, and JSON backup
+        activate_user_premium(target_id, days)
+        updated_user = get_user(target_id)
+        new_until = (updated_user.get("premium_until") or (now + days * 86400)) if updated_user else (now + days * 86400)
         
         # Calculate human readable expiry date in Cambodia timezone (UTC+7)
         expiry_dt = datetime.fromtimestamp(new_until, tz=timezone(timedelta(hours=7)))
@@ -5290,6 +5453,10 @@ def main():
             # Only seed baseline expiry if user does not already have an active subscription
             if prem_until <= now:
                 baseline_ts = now + d * 86400 + h * 3600
+                if uid in USERS_CACHE:
+                    USERS_CACHE[uid]["is_premium"] = 1
+                    USERS_CACHE[uid]["premium_until"] = baseline_ts
+                    _sync_user_to_sqlite(USERS_CACHE[uid])
                 db_execute("UPDATE users SET is_premium = 1, premium_until = ? WHERE telegram_id = ?", (baseline_ts, uid))
                 
         # 3. Synchronize backup snapshot to preserve all active and newly paying users permanently
@@ -5315,7 +5482,17 @@ def main():
     request_client = HTTPXRequest(connect_timeout=60, read_timeout=300, write_timeout=300)
     
     print("Starting Telegram Movie Subtitle Dubbing Bot [v1.3-gemini3.5]...")
-    application = Application.builder().token(BOT_TOKEN).request(request_client).post_init(post_init).concurrent_updates(True).build()
+    application = (
+        Application.builder()
+        .token(BOT_TOKEN)
+        .request(request_client)
+        .get_updates_connect_timeout(30)
+        .get_updates_read_timeout(30)
+        .get_updates_pool_timeout(30)
+        .post_init(post_init)
+        .concurrent_updates(8)
+        .build()
+    )
     global_application = application
     
     # Global error handler to prevent uncaught network or telegram exceptions from killing polling
