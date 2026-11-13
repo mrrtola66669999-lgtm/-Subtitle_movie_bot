@@ -3393,8 +3393,17 @@ async def translate_srt_with_fallback(srt_text: str, keys_to_try: list) -> tuple
     else:
         raise Exception("No Gemini API keys available for translation.")
 
-FFMPEG_SEMAPHORE = asyncio.Semaphore(2)
+# FFMPEG_SEMAPHORE and USER_VIDEO_LOCKS are initialized lazily inside async context
+# to avoid "no running event loop" crash on Python 3.10+ at module import time
+FFMPEG_SEMAPHORE = None
 USER_VIDEO_LOCKS = {}
+
+def _get_ffmpeg_semaphore():
+    """Lazily create asyncio.Semaphore(2) on first call (must be called from async context)."""
+    global FFMPEG_SEMAPHORE
+    if FFMPEG_SEMAPHORE is None:
+        FFMPEG_SEMAPHORE = asyncio.Semaphore(2)
+    return FFMPEG_SEMAPHORE
 
 async def extract_and_send_original_audio(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id, video_path, send_prompt_button=True):
     """Extracts original audio track from video as MP3, sends it to the user, and optionally shows the Auto-SRT button."""
@@ -3402,7 +3411,7 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
     original_mp3_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_original_bgm.mp3")
     extracted_successfully = False
     try:
-        async with FFMPEG_SEMAPHORE:
+        async with _get_ffmpeg_semaphore():
             # Tier 1: Ultra-fast Mono 24kHz 64k CBR MP3 encoding (6x faster on Render CPU, zero timeouts)
             print(f"Extracting original audio for User {user_id} using FFmpeg Fast Mono 64k...")
             try:
@@ -3508,7 +3517,9 @@ async def extract_and_send_original_audio(update: Update, context: ContextTypes.
         pass
 
 async def process_video_file(update: Update, context: ContextTypes.DEFAULT_TYPE, user_id, video_file, video_path):
-    user_lock = USER_VIDEO_LOCKS.setdefault(user_id, asyncio.Lock())
+    if user_id not in USER_VIDEO_LOCKS:
+        USER_VIDEO_LOCKS[user_id] = asyncio.Lock()
+    user_lock = USER_VIDEO_LOCKS[user_id]
     async with user_lock:
         status_msg = await update.message.reply_text("📥 កំពុងទាញយកវីដេអូ... សូមរង់ចាំ")
         srt_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_extracted.srt")
@@ -3731,7 +3742,9 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         video_path = os.path.join(DOWNLOAD_DIR, f"{user_id}_input.mp4")
         
         service_name = "TikTok" if "tiktok.com" in url.lower() else "Kuaishou"
-        user_lock = USER_VIDEO_LOCKS.setdefault(user_id, asyncio.Lock())
+        if user_id not in USER_VIDEO_LOCKS:
+            USER_VIDEO_LOCKS[user_id] = asyncio.Lock()
+        user_lock = USER_VIDEO_LOCKS[user_id]
         async with user_lock:
             status_msg = await update.message.reply_text(f"📥 កំពុងទាញយកវីដេអូពី {service_name}... សូមរង់ចាំ")
             download_success = await asyncio.to_thread(download_kuaishou_video, url, video_path)
