@@ -6,5 +6,3 @@ dockerfilePath = "Dockerfile"
 startCommand = "python -u bot.py"
 restartPolicyType = "always"
 restartPolicyMaxRetries = 10
-healthcheckPath = "/health"
-healthcheckTimeout = 60
