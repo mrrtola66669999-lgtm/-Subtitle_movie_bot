@@ -74,7 +74,7 @@ from pydub import AudioSegment
 # Load environment variables
 load_dotenv()
 BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or "8826256703:AAED8Z-iIMW9UJxc7YpSMOta8gKXtiMchHQ"
-NISAY_API_KEY = os.getenv("NISAY_API_KEY") or "nisay-int-shop-0d71b16d46264a65bd38b8c298cc09c7"
+NISAY_API_KEY = os.getenv("NISAY_API_KEY") or "nisay-int-shop-a3eed6bbf1564ee2b2cdaff179f9178a"
 DEFAULT_SYSTEM_API_KEY = os.getenv("DEFAULT_SYSTEM_API_KEY") or NISAY_API_KEY
 NISAY_BASE_URL = "https://api.nisay.store/v1"
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or "AQ.Ab8RN6Lcl-La34BgWMa7TLioRxTECP5E5WKSgZslgqZsWmctXw"
