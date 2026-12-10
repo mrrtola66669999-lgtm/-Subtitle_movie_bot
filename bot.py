@@ -77,6 +77,12 @@ BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN") or "8826256703:AAED8Z-iIMW9UJxc7YpSM
 NISAY_API_KEY = os.getenv("NISAY_API_KEY") or "nisay-int-shop-a3eed6bbf1564ee2b2cdaff179f9178a"
 DEFAULT_SYSTEM_API_KEY = os.getenv("DEFAULT_SYSTEM_API_KEY") or NISAY_API_KEY
 NISAY_BASE_URL = "https://api.nisay.store/v1"
+NISAY_TRANSLATE_MODELS = [
+    "gpt-5.6-luna",
+    "gemini-4-hydrogen-translate",
+    "gemini-4-hydrogen-low",
+    "gpt-5.6-sol",
+]
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY") or "AQ.Ab8RN6Lcl-La34BgWMa7TLioRxTECP5E5WKSgZslgqZsWmctXw"
 BACKUP_GEMINI_API_KEY = os.getenv("BACKUP_GEMINI_API_KEY") or "AQ.Ab8RN6KdncHqv85Imwsi9TwWbXNHeUWvU4xCo8rWp1z9VoY_kg"
 GEMINI_API_KEYS_POOL = [
@@ -2388,12 +2394,13 @@ def clean_translated_dialogue(text: str) -> str:
     lines = text.splitlines()
     cleaned_lines = []
     for line in lines:
-        if "(ប្រុស)" in line:
+        line_upper = line.upper()
+        if "(ប្រុស)" in line or "[ប្រុស]" in line or "[MALE]" in line_upper or "(MALE)" in line_upper:
             line = re.sub(r'បាទ[/\\]ចាស|ចាស[/\\]បាទ', 'បាទ', line)
             line = re.sub(r'ខ្ញុំ[/\\]នាង|នាង[/\\]ខ្ញុំ', 'ខ្ញុំ', line)
             line = re.sub(r'លោក[/\\]អ្នក|អ្នក[/\\]លោក', 'លោក', line)
             line = re.sub(r'គាត់[/\\]នាង|នាង[/\\]គាត់', 'គាត់', line)
-        elif "(ស្រី)" in line:
+        elif "(ស្រី)" in line or "[ស្រី]" in line or "[FEMALE]" in line_upper or "(FEMALE)" in line_upper:
             line = re.sub(r'បាទ[/\\]ចាស|ចាស[/\\]បាទ', 'ចាស', line)
             line = re.sub(r'ខ្ញុំ[/\\]នាង|នាង[/\\]ខ្ញុំ', 'នាង', line)
             line = re.sub(r'លោក[/\\]អ្នក|អ្នក[/\\]លោក', 'អ្នក', line)
@@ -2593,6 +2600,51 @@ async def transcribe_with_nisay(mp3_path: str, api_key: str = None) -> str:
             print(f"[Nisay Transcribe] Completed successfully! Received {len(srt_output)} chars.")
             return srt_output
 
+async def _post_nisay_translate(session, url: str, headers: dict, text_value, log_label: str = "Translate"):
+    """
+    Posts a /translate request to Nisay AI Gateway, rotating through NISAY_TRANSLATE_MODELS
+    and honoring any 'suggested_model' returned when a model is deprecated/removed.
+    Returns (response_json, is_permanent_failure).
+    """
+    import json
+    models_to_try = list(NISAY_TRANSLATE_MODELS)
+    idx = 0
+    while idx < len(models_to_try):
+        model_name = models_to_try[idx]
+        idx += 1
+        payload = {
+            "text": text_value,
+            "source_lang": "auto",
+            "target_lang": "km",
+            "model": model_name,
+            "category": "chinese_general"
+        }
+        try:
+            async with session.post(url, headers=headers, json=payload) as resp:
+                if resp.status == 200:
+                    data = await resp.json(content_type=None)
+                    return data, False
+                err_text = await resp.text()
+                print(f"[Nisay {log_label}] Model '{model_name}' returned status {resp.status}: {err_text[:180]}")
+                if resp.status in (400, 404):
+                    try:
+                        err_json = json.loads(err_text)
+                        suggested = (err_json.get("error") or {}).get("suggested_model")
+                        if suggested and suggested not in models_to_try:
+                            models_to_try.insert(idx, suggested)
+                    except Exception:
+                        pass
+                    continue
+                if resp.status in (401, 402, 403):
+                    return None, True
+                if resp.status in (502, 503, 504):
+                    # Try next model once before tripping circuit breaker
+                    continue
+        except Exception as req_err:
+            print(f"[Nisay {log_label}] Model '{model_name}' request error: {req_err}")
+            await asyncio.sleep(0.5)
+    return None, True
+
 async def inline_translate_text_to_khmer(text: str) -> str:
     """Translates a single short dialogue snippet to Khmer if Chinese characters are detected."""
     if not text or not re.search(r'[\u4e00-\u9fff]', text):
@@ -2605,22 +2657,14 @@ async def inline_translate_text_to_khmer(text: str) -> str:
             "Content-Type": "application/json",
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
         }
-        payload = {
-            "text": [text],
-            "source_lang": "auto",
-            "target_lang": "km",
-            "model": "gemini-3.8-flash-high",
-            "category": "chinese_general"
-        }
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=25)) as session:
-            async with session.post(url, headers=headers, json=payload) as resp:
-                if resp.status == 200:
-                    data = await resp.json(content_type=None)
-                    translations = data.get("translations", [])
-                    if translations and translations[0].get("text"):
-                        res_str = clean_translated_dialogue(translations[0]["text"].strip())
-                        if res_str and not re.search(r'[\u4e00-\u9fff]', res_str):
-                            return res_str
+            data, _ = await _post_nisay_translate(session, url, headers, [text], log_label="Inline")
+            if data:
+                translations = data.get("translations", [])
+                if translations and translations[0].get("text"):
+                    res_str = clean_translated_dialogue(translations[0]["text"].strip())
+                    if res_str and not re.search(r'[\u4e00-\u9fff]', res_str):
+                        return res_str
     except Exception as e:
         print(f"Inline Nisay translation notice: {e}")
     return text
@@ -2628,10 +2672,9 @@ async def inline_translate_text_to_khmer(text: str) -> str:
 async def translate_with_nisay(srt_text: str, api_key: str = None) -> str:
     """
     Translates SubRip SRT text into natural, fluent Khmer using Nisay AI Gateway /translate.
-    Model: gemini-3.8-flash-high, category: chinese_general.
-    Uses high-speed batch list translation ("text": [lines]) as specified in Nisay Prompt v3.2
-    to achieve ultra-fast translation (~10-15s per batch) with 100% preservation of timestamps
-    and (ប្រុស) / (ស្រី) gender tags.
+    Automatically rotates through NISAY_TRANSLATE_MODELS (primary: gpt-5.6-luna, category: chinese_general).
+    Uses high-speed batch list translation ("text": [lines]) to achieve ultra-fast translation
+    with 100% preservation of timestamps and (ប្រុស)/(ស្រី)/[MALE]/[FEMALE] gender tags.
     """
     import aiohttp
     import json
@@ -2682,21 +2725,13 @@ async def translate_with_nisay(srt_text: str, api_key: str = None) -> str:
         
     # If no timing cues found, translate as plain text string
     if not has_timing:
-        payload = {
-            "text": srt_text,
-            "source_lang": "auto",
-            "target_lang": "km",
-            "model": "gemini-3.8-flash-high",
-            "category": "chinese_general"
-        }
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session:
-                async with session.post(url, headers=headers, json=payload) as resp:
-                    if resp.status == 200:
-                        data = await resp.json(content_type=None)
-                        trans = data.get("translated_text") or data.get("text")
-                        if trans and trans.strip():
-                            return clean_translated_dialogue(trans.strip())
+                data, _ = await _post_nisay_translate(session, url, headers, srt_text, log_label="Plaintext")
+                if data:
+                    trans = data.get("translated_text") or data.get("text")
+                    if trans and trans.strip():
+                        return clean_translated_dialogue(trans.strip())
         except Exception as e:
             print(f"[Nisay Translate] Plaintext translation error: {e}")
         return srt_text
@@ -2709,7 +2744,7 @@ async def translate_with_nisay(srt_text: str, api_key: str = None) -> str:
     batch_size = 15
     translated_texts = []
     
-    print(f"[Nisay Translate] Translating {len(texts_to_translate)} cues in batches of {batch_size} via gemini-3.8-flash-high...")
+    print(f"[Nisay Translate] Translating {len(texts_to_translate)} cues in batches of {batch_size} via {NISAY_TRANSLATE_MODELS[0]}...")
     
     nisay_circuit_open = False
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90)) as session:
@@ -2717,50 +2752,34 @@ async def translate_with_nisay(srt_text: str, api_key: str = None) -> str:
             batch = texts_to_translate[b_idx:b_idx+batch_size]
             batch_success = False
             if not nisay_circuit_open:
-                payload = {
-                    "text": batch,
-                    "source_lang": "auto",
-                    "target_lang": "km",
-                    "model": "gemini-3.8-flash-high",
-                    "category": "chinese_general"
-                }
-                for attempt in range(1, 3):
-                    try:
-                        async with session.post(url, headers=headers, json=payload) as resp:
-                            if resp.status == 200:
-                                data = await resp.json(content_type=None)
-                                items = data.get("translations", [])
-                                if items and len(items) == len(batch):
-                                    for item in items:
-                                        translated_texts.append(item.get("text", ""))
-                                    batch_success = True
-                                    break
-                                elif items:
-                                    for item in items:
-                                        translated_texts.append(item.get("text", ""))
-                                    while len(translated_texts) < (b_idx + len(batch)):
-                                        translated_texts.append("")
-                                    batch_success = True
-                                    break
-                            else:
-                                print(f"[Nisay Translate] Batch {b_idx//batch_size + 1} attempt {attempt} returned status {resp.status}")
-                                if resp.status in [502, 503, 504] and attempt == 2:
-                                    nisay_circuit_open = True
-                    except Exception as b_err:
-                        print(f"[Nisay Translate] Batch {b_idx//batch_size + 1} attempt {attempt} error: {b_err}")
-                    await asyncio.sleep(0.5)
-                if not batch_success:
+                data, permanent_fail = await _post_nisay_translate(
+                    session, url, headers, batch, log_label=f"Batch {b_idx//batch_size + 1}"
+                )
+                if data:
+                    items = data.get("translations", [])
+                    if items and len(items) == len(batch):
+                        for item in items:
+                            translated_texts.append(item.get("text", ""))
+                        batch_success = True
+                    elif items:
+                        for item in items:
+                            translated_texts.append(item.get("text", ""))
+                        while len(translated_texts) < (b_idx + len(batch)):
+                            translated_texts.append("")
+                        batch_success = True
+                if not batch_success and permanent_fail:
                     nisay_circuit_open = True
                 
             if not batch_success:
-                # If Nisay batch failed, fallback to Gemini REST for this batch to ensure 100% Khmer translation
-                print(f"[Nisay Translate] Falling back to Gemini for batch {b_idx//batch_size + 1}...")
+                # If Nisay batch failed, fallback to chunk translator using active key
+                print(f"[Nisay Translate] Falling back to chat/Gemini for batch {b_idx//batch_size + 1}...")
                 chunk_srt_lines = []
                 for sub_i, line_text in enumerate(batch):
                     chunk_srt_lines.append(f"{sub_i+1}\n00:00:00,000 --> 00:00:02,000\n{line_text}")
                 chunk_srt = "\n\n".join(chunk_srt_lines)
                 try:
-                    gemini_srt = await _translate_single_srt_chunk(chunk_srt, BACKUP_GEMINI_API_KEY, False)
+                    fallback_key = key if key.startswith("nisay-") else BACKUP_GEMINI_API_KEY
+                    gemini_srt = await _translate_single_srt_chunk(chunk_srt, fallback_key, False)
                     if gemini_srt and len(gemini_srt.strip()) > 0:
                         parsed_gemini = parse_srt_content(gemini_srt)
                         if parsed_gemini:
@@ -2770,7 +2789,7 @@ async def translate_with_nisay(srt_text: str, api_key: str = None) -> str:
                                 translated_texts.append("")
                             batch_success = True
                 except Exception as fb_e:
-                    print(f"[Nisay Translate] Gemini fallback failed for batch {b_idx//batch_size + 1}: {fb_e}")
+                    print(f"[Nisay Translate] Fallback failed for batch {b_idx//batch_size + 1}: {fb_e}")
                     
             if not batch_success:
                 # As absolute last resort, append the original text
@@ -3115,7 +3134,7 @@ async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list
             key_end = api_key[-6:] if len(api_key) > 6 else ""
             clean_k = api_key.strip()
             
-            # 1. Primary Engine: Nisay AI Gateway (nisay-transcribe + gemini-3.8-flash-high translate)
+            # 1. Primary Engine: Nisay AI Gateway (nisay-transcribe + NISAY_TRANSLATE_MODELS)
             if clean_k.startswith("nisay-") or clean_k == NISAY_API_KEY:
                 print(f"Attempting Nisay Transcribe + Translate using API key ending in ...{key_end}, is_admin={is_admin}")
                 raw_srt = await transcribe_with_nisay(mp3_path, clean_k)
@@ -3123,24 +3142,24 @@ async def transcribe_audio_to_srt_with_fallback(mp3_path: str, keys_to_try: list
                     # 1. Analyze acoustic pitch from original audio for every subtitle cue to tag (ប្រុស) or (ស្រី)
                     tagged_srt = await asyncio.to_thread(tag_srt_with_acoustic_genders, mp3_path, raw_srt)
                         
-                    # 2. Translate with Nisay gemini-3.8-flash-high with trusted gender tags
+                    # 2. Translate with Nisay AI Gateway with trusted gender tags
                     khmer_srt = await translate_with_nisay(tagged_srt, clean_k)
                     if khmer_srt and len(khmer_srt.strip()) > 0:
-                        # Safety check: if any Chinese characters remain, auto-translate with fallback
+                        # Safety check: if any Chinese characters remain, auto-translate via Nisay chat / Gemini fallback
                         if re.search(r'[\u4e00-\u9fff]', khmer_srt):
-                            print("Chinese characters remaining in Nisay translation output. Translating via Gemini fallback...")
+                            print("Chinese characters remaining in Nisay translation output. Translating via chat fallback...")
                             try:
-                                translated_fb = await translate_srt_to_khmer(khmer_srt, BACKUP_GEMINI_API_KEY, False)
-                                if translated_fb and len(translated_fb.strip()) > 0:
+                                translated_fb = await _translate_single_srt_chunk(khmer_srt, clean_k, False)
+                                if translated_fb and len(translated_fb.strip()) > 0 and not re.search(r'[\u4e00-\u9fff]', translated_fb):
                                     khmer_srt = translated_fb
                             except Exception as fb_e:
                                 print(f"Fallback translation error: {fb_e}")
                         print(f"Nisay Transcribe + Translate pipeline successful using key ending in ...{key_end}")
                         return khmer_srt, api_key, is_admin
                     elif tagged_srt and len(tagged_srt.strip()) > 0:
-                        print("Nisay translation failed to return output. Translating tagged SRT via Gemini fallback...")
+                        print("Nisay translation failed to return output. Translating tagged SRT via chat fallback...")
                         try:
-                            translated_fb = await translate_srt_to_khmer(tagged_srt, BACKUP_GEMINI_API_KEY, False)
+                            translated_fb = await _translate_single_srt_chunk(tagged_srt, clean_k, False)
                             if translated_fb and len(translated_fb.strip()) > 0:
                                 return translated_fb, api_key, is_admin
                         except Exception as fb_e:
@@ -3194,6 +3213,48 @@ async def _translate_single_srt_chunk(srt_text: str, api_key: str, is_admin: boo
         f"Here is the SRT content to translate:\n\n{srt_text}"
     )
     
+    if clean_key.startswith("nisay-") or clean_key == NISAY_API_KEY:
+        # Nisay AI Gateway /chat/completions translation fallback
+        nisay_chat_url = f"{NISAY_BASE_URL}/chat/completions"
+        nisay_headers = {
+            "Authorization": f"Bearer {clean_key}",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+            "Content-Type": "application/json"
+        }
+        nisay_chat_models = list(NISAY_TRANSLATE_MODELS) + ["gemini-2.5-flash"]
+        async with aiohttp.ClientSession() as session:
+            for model_name in nisay_chat_models:
+                nisay_payload = {
+                    "model": model_name,
+                    "messages": [{"role": "user", "content": prompt}],
+                    "max_tokens": 16384
+                }
+                print(f"Requesting Nisay chat translation with model {model_name}...")
+                try:
+                    async with session.post(nisay_chat_url, headers=nisay_headers, json=nisay_payload, timeout=aiohttp.ClientTimeout(total=180, sock_read=180)) as resp:
+                        if resp.status == 200:
+                            gen_json = await resp.json(content_type=None)
+                            translated_text = (gen_json.get("choices") or [{}])[0].get("message", {}).get("content", "")
+                            if translated_text and translated_text.strip():
+                                print(f"Nisay chat translation SUCCESS with model {model_name}")
+                                t_clean = translated_text.strip()
+                                if t_clean.startswith("```"):
+                                    t_lines = t_clean.split("\n")
+                                    if t_lines[0].startswith("```"):
+                                        t_lines = t_lines[1:]
+                                    if t_lines and t_lines[-1].startswith("```"):
+                                        t_lines = t_lines[:-1]
+                                    t_clean = "\n".join(t_lines)
+                                return t_clean.strip()
+                        else:
+                            err_body = await resp.text()
+                            print(f"Nisay chat model {model_name} returned status {resp.status}: {err_body[:120]}")
+                except Exception as n_err:
+                    print(f"Nisay chat model {model_name} error: {n_err}")
+                    continue
+        print("Nisay chat translation unavailable, falling back to Google Gemini REST API...")
+        clean_key = GEMINI_API_KEY
+
     if clean_key.startswith("cc_"):
         # CodeCraft API translation engine (OpenAI-compatible)
         cc_url = "https://codecraftapi.com/v1/chat/completions"
@@ -4231,7 +4292,7 @@ async def voice_selection_callback(update: Update, context: ContextTypes.DEFAULT
                 elif pct < 75:
                     step_status = "🎙️ Nisay Transcribe កំពុងស្ដាប់ យល់ន័យ និងបែងចែកសំឡេង..."
                 elif pct < 95:
-                    step_status = "✍️ Gemini 3.8 Flash High កំពុងបកប្រែជាភាសាខ្មែរ..."
+                    step_status = "✍️ Nisay AI កំពុងបកប្រែជាភាសាខ្មែរ..."
                 else:
                     step_status = "✨ ជិតរួរាល់ហើយ! កំពុងបញ្ចប់ការរៀបចំ Subtitle ចុងក្រោយ..."
                     
